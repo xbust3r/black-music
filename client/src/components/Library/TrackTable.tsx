@@ -1,0 +1,253 @@
+import React from 'react';
+import { ArrowDown, ArrowUp, Clock3, Heart, Pause, Play, Zap } from 'lucide-react';
+import { useLibrary } from '../../context/LibraryContext';
+import { usePlayer } from '../../context/PlayerContext';
+import type { SortOrder, Track, TrackSortField } from '../../types/api';
+import { formatDuration, formatRelativeTime } from '../../utils/format';
+import { TrackArtwork } from '../Player/TrackArtwork';
+import { AddToPlaylistMenu } from './AddToPlaylistMenu';
+
+interface TrackTableProps {
+  tracks: Track[];
+  sortField?: TrackSortField;
+  sortOrder?: SortOrder;
+  onSortChange?: (field: TrackSortField) => void;
+  showPlays?: boolean;
+  playedAtMap?: Record<string, string>;
+  onRemoveFromPlaylist?: (trackId: string) => void;
+  onOpenNewPlaylist?: (track: Track) => void;
+  emptyTitle?: string;
+  emptySubtitle?: string;
+}
+
+export const TrackTable: React.FC<TrackTableProps> = ({
+  tracks,
+  sortField,
+  sortOrder,
+  onSortChange,
+  showPlays = true,
+  playedAtMap,
+  onRemoveFromPlaylist,
+  onOpenNewPlaylist,
+  emptyTitle = 'No hay pistas para mostrar',
+  emptySubtitle = 'Sincroniza una carpeta de Google Drive o prueba el Modo Demo.',
+}) => {
+  const { toggleFavorite } = useLibrary();
+  const { currentTrack, isPlaying, cachedTrackIds, playTrack, togglePlay } = usePlayer();
+
+  const renderSortIcon = (field: TrackSortField) => {
+    if (!onSortChange || sortField !== field) return null;
+    return sortOrder === 'asc' ? (
+      <ArrowUp size={13} className="text-[#2B82FF]" />
+    ) : (
+      <ArrowDown size={13} className="text-[#2B82FF]" />
+    );
+  };
+
+  if (tracks.length === 0) {
+    return (
+      <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-white/10 bg-[#0D1426]/65 px-6 py-16 text-center">
+        <p className="text-base font-semibold text-zinc-200">{emptyTitle}</p>
+        <p className="mt-1.5 max-w-md text-sm text-[#9CA3AF]">{emptySubtitle}</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="overflow-visible rounded-2xl border border-white/[0.08] bg-[#0D1426]/75 backdrop-blur-sm">
+      {/* Header row */}
+      <div className="grid grid-cols-[36px_minmax(0,1fr)_auto_36px] items-center gap-2.5 border-b border-white/[0.08] px-3 py-3 text-[11px] font-semibold uppercase tracking-wider text-[#9CA3AF] sm:grid-cols-[40px_minmax(0,2.2fr)_minmax(0,1.2fr)_88px_40px] sm:gap-3 sm:px-4 lg:grid-cols-[40px_minmax(0,2.2fr)_minmax(0,1.2fr)_minmax(100px,0.7fr)_96px_40px]">
+        <span className="text-center">#</span>
+
+        <button
+          type="button"
+          disabled={!onSortChange}
+          onClick={() => onSortChange?.('title')}
+          className="flex items-center gap-1.5 text-left transition hover:text-zinc-200 disabled:cursor-default disabled:hover:text-zinc-500"
+        >
+          <span>Título</span>
+          {renderSortIcon('title')}
+        </button>
+
+        <button
+          type="button"
+          disabled={!onSortChange}
+          onClick={() => onSortChange?.('album')}
+          className="hidden items-center gap-1.5 text-left transition hover:text-zinc-200 disabled:cursor-default disabled:hover:text-zinc-500 sm:flex"
+        >
+          <span>Álbum</span>
+          {renderSortIcon('album')}
+        </button>
+
+        <div className="hidden lg:flex">
+          {playedAtMap ? (
+            <span>Escuchado</span>
+          ) : showPlays ? (
+            <button
+              type="button"
+              disabled={!onSortChange}
+              onClick={() => onSortChange?.('playCount')}
+              className="flex items-center gap-1.5 text-left transition hover:text-zinc-200 disabled:cursor-default disabled:hover:text-zinc-500"
+            >
+              <span>Repr.</span>
+              {renderSortIcon('playCount')}
+            </button>
+          ) : null}
+        </div>
+
+        <div className="flex items-center justify-end gap-4 pr-1">
+          <Clock3 size={14} aria-label="Duración" />
+        </div>
+        <span />
+      </div>
+
+      {/* Track rows */}
+      <div className="divide-y divide-white/[0.03]">
+        {tracks.map((track, idx) => {
+          const isActive = currentTrack?.id === track.id;
+          const isRowPlaying = isActive && isPlaying;
+          const isCached = !track.isDemo && cachedTrackIds.has(track.id);
+          const playedAt = playedAtMap?.[track.id];
+
+          const handleRowPlay = () => {
+            if (isActive) {
+              togglePlay();
+            } else {
+              playTrack(track, tracks);
+            }
+          };
+
+          return (
+            <div
+              key={`${track.id}-${idx}`}
+              onDoubleClick={handleRowPlay}
+              className={`group grid grid-cols-[36px_minmax(0,1fr)_auto_36px] items-center gap-2.5 px-3 py-2.5 transition sm:grid-cols-[40px_minmax(0,2.2fr)_minmax(0,1.2fr)_88px_40px] sm:gap-3 sm:px-4 lg:grid-cols-[40px_minmax(0,2.2fr)_minmax(0,1.2fr)_minmax(100px,0.7fr)_96px_40px] ${
+                isActive ? 'bg-[#0066FF]/[0.14]' : 'hover:bg-[#121C36]/85'
+              }`}
+            >
+              {/* Index / Play button */}
+              <div className="flex items-center justify-center">
+                <button
+                  type="button"
+                  onClick={handleRowPlay}
+                  className="flex h-8 w-8 items-center justify-center rounded-full text-[#9CA3AF] transition hover:text-white"
+                  aria-label={isRowPlaying ? `Pausar ${track.title}` : `Reproducir ${track.title}`}
+                >
+                  {isRowPlaying ? (
+                    <>
+                      <div className="flex items-end gap-[2px] group-hover:hidden">
+                        <span className="h-3 w-[2.5px] rounded-full bg-[#0066FF] animate-eq-1" />
+                        <span className="h-3 w-[2.5px] rounded-full bg-[#00FF66] animate-eq-2" />
+                        <span className="h-3 w-[2.5px] rounded-full bg-[#2B82FF] animate-eq-3" />
+                      </div>
+                      <Pause size={15} className="hidden fill-[#2B82FF] text-[#2B82FF] group-hover:block" />
+                    </>
+                  ) : (
+                    <>
+                      <span
+                        className={`font-mono text-xs tabular-nums group-hover:hidden ${
+                          isActive ? 'text-[#2B82FF] font-semibold' : 'text-[#9CA3AF]'
+                        }`}
+                      >
+                        {idx + 1}
+                      </span>
+                      <Play
+                        size={15}
+                        className={`hidden fill-current group-hover:block ${
+                          isActive ? 'text-[#2B82FF]' : 'text-white'
+                        }`}
+                      />
+                    </>
+                  )}
+                </button>
+              </div>
+
+              {/* Artwork + Title + Artist */}
+              <div className="flex min-w-0 items-center gap-3">
+                <TrackArtwork
+                  track={track}
+                  size="sm"
+                  isPlaying={isRowPlaying}
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={handleRowPlay}
+                      className={`block min-w-0 truncate text-left text-sm font-medium transition ${
+                        isActive ? 'text-[#93C5FD]' : 'text-[#F3F4F6] group-hover:text-white'
+                      }`}
+                    >
+                      {track.title}
+                    </button>
+                    {isCached && (
+                      <span
+                        title="En caché local (0 KB de tráfico)"
+                        aria-label="En caché local"
+                        className="inline-flex shrink-0 items-center text-[#00FF66]/85"
+                      >
+                        <Zap size={12} className="fill-[#00FF66]/25" />
+                      </span>
+                    )}
+                  </div>
+                  <p className="truncate text-xs text-[#9CA3AF]">{track.artist}</p>
+                </div>
+              </div>
+
+              {/* Album */}
+              <div className="hidden min-w-0 sm:block">
+                <p className="truncate text-xs text-zinc-400">{track.album || 'Sin álbum'}</p>
+              </div>
+
+              {/* Plays or PlayedAt */}
+              <div className="hidden lg:block">
+                {playedAt ? (
+                  <span className="text-xs text-zinc-400">{formatRelativeTime(playedAt)}</span>
+                ) : showPlays ? (
+                  <span className="font-mono text-xs tabular-nums text-zinc-500">
+                    {track.playCount}
+                  </span>
+                ) : null}
+              </div>
+
+              {/* Favorite + Duration */}
+              <div className="flex items-center justify-end gap-2 sm:gap-3">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void toggleFavorite(track.id);
+                  }}
+                  className={`rounded-full p-1 transition ${
+                    track.isFavorite
+                      ? 'text-[#00FF66]'
+                      : 'text-[#9CA3AF] hover:text-white sm:opacity-0 sm:group-hover:opacity-100'
+                  }`}
+                  aria-label={track.isFavorite ? 'Quitar de favoritos' : 'Añadir a favoritos'}
+                  title={track.isFavorite ? 'Quitar de favoritos' : 'Añadir a favoritos'}
+                >
+                  <Heart size={15} className={track.isFavorite ? 'fill-[#00FF66]' : ''} />
+                </button>
+
+                <span className="w-10 text-right font-mono text-xs tabular-nums text-zinc-400 sm:w-11">
+                  {formatDuration(track.durationMs)}
+                </span>
+              </div>
+
+              {/* Action menu */}
+              <div className="flex justify-end">
+                <AddToPlaylistMenu
+                  track={track}
+                  onRemoveFromPlaylist={
+                    onRemoveFromPlaylist ? () => onRemoveFromPlaylist(track.id) : undefined
+                  }
+                  onOpenNewPlaylist={onOpenNewPlaylist}
+                />
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+};

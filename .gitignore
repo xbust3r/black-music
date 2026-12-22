@@ -1,0 +1,47 @@
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+*.key
+.master.key
+credentials.json
+client_secret*.json
+token.json
+
+# Local Runtime Data & Databases
+data/
+*.db
+*.db*
+*.sqlite
+*.sqlite*
+
+# Dependencies & Build Outputs
+node_modules/
+dist/
+build/
+coverage/
+*.tsbuildinfo
+
+# PHP 8.5 Packaging, Built SPA Assets & Runtime Storage
+deploy-php/
+vendor/
+.user.ini.local
+error_log
+php_errorlog
+php/public/index.html
+php/public/assets/
+php/public/manifest.webmanifest
+php/public/sw.js
+php/public/favicon.svg
+php/public/icon-192.png
+php/public/icon-512.png
+php/public/apple-touch-icon.png
+php/storage/*
+!php/storage/.htaccess
+!php/storage/.gitkeep
+
+# Logs & OS Files
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db

@@ -1,0 +1,76 @@
+# Black Music — Apache Shared Hosting Front Controller & Security Rules
+# Works in both two-tier (src/ and storage/ outside public_html/)
+# and flat (src/ and storage/ inside public_html/) deployments.
+
+Options -Indexes -MultiViews
+ServerSignature Off
+DirectoryIndex index.php
+
+# Block direct access to sensitive files, logs, manifests, extensions, and dotfiles
+<IfModule mod_authz_core.c>
+  <FilesMatch "(^\.|^(error_log|php_errorlog|composer\.(json|lock)|package(-lock)?\.json)$|\.(db|db-wal|db-shm|sqlite|sqlite3|key|env|log|sql|bak|ini|sh|md|json\.bak)$)">
+    Require all denied
+  </FilesMatch>
+</IfModule>
+<IfModule !mod_authz_core.c>
+  <FilesMatch "(^\.|^(error_log|php_errorlog|composer\.(json|lock)|package(-lock)?\.json)$|\.(db|db-wal|db-shm|sqlite|sqlite3|key|env|log|sql|bak|ini|sh|md|json\.bak)$)">
+    Order allow,deny
+    Deny from all
+  </FilesMatch>
+</IfModule>
+
+<IfModule mod_headers.c>
+  Header always unset X-Powered-By
+  # Apply fallback security headers strictly to static assets (index.php emits exact API/SPA headers without duplicates on Apache/LSAPI)
+  <FilesMatch "\.(js|css|svg|png|jpg|jpeg|webp|ico|woff|woff2|map|webmanifest)$">
+    Header setifempty X-Content-Type-Options "nosniff"
+    Header setifempty X-Frame-Options "DENY"
+    Header setifempty Referrer-Policy "no-referrer"
+    Header setifempty Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+    Header setifempty Cross-Origin-Resource-Policy "same-origin"
+    Header setifempty Cross-Origin-Opener-Policy "same-origin"
+    Header setifempty Strict-Transport-Security "max-age=31536000; includeSubDomains" env=HTTPS
+  </FilesMatch>
+  # Ensure PWA Service Worker updates propagate immediately
+  <Files "sw.js">
+    Header set Cache-Control "no-cache, must-revalidate"
+  </Files>
+</IfModule>
+
+<IfModule mod_rewrite.c>
+  RewriteEngine On
+
+  # Preserve HTTP Range header under CGI/FastCGI/LiteSpeed
+  RewriteRule .* - [E=HTTP_RANGE:%{HTTP:Range}]
+
+  # Block hidden files/directories (.git, .env, .master.key, .htaccess, .user.ini, etc.)
+  # while preserving /.well-known/ for cPanel AutoSSL / Let's Encrypt renewals
+  RewriteRule (^|/)\.(?!well-known(/|$)) - [F,L]
+
+  # Block direct web access to internal directories in flat public_html deployments
+  RewriteRule ^(src|storage|tests|docs|scripts|vendor|node_modules|server|client)(/|$) - [F,L,NC]
+
+  # Block direct web access to server logs and package manifests
+  RewriteRule (^|/)(error_log|php_errorlog|composer\.(json|lock)|package(-lock)?\.json)$ - [F,L,NC]
+
+  # Block direct web access to sensitive database, key, config, backup, or log files
+  RewriteRule \.(db|db-wal|db-shm|sqlite|sqlite3|key|env|log|sql|bak|ini)$ - [F,L,NC]
+
+  # Block direct execution of any PHP file other than index.php
+  RewriteCond %{REQUEST_URI} \.php$ [NC]
+  RewriteCond %{REQUEST_URI} !^/index\.php$ [NC]
+  RewriteRule ^ - [F,L]
+
+  # Route all /api/* requests through the PHP front controller
+  RewriteRule ^api(/.*)?$ index.php [QSA,L]
+
+  # Route /index.html through index.php so full CSP & security headers are always emitted
+  RewriteRule ^index\.html$ index.php [L,NC]
+
+  # Serve existing static frontend assets directly (JS, CSS, SVG, icons, etc.)
+  RewriteCond %{REQUEST_FILENAME} -f
+  RewriteRule ^ - [L]
+
+  # SPA fallback for client-side routes (/library, /playlists/*, /settings, etc.)
+  RewriteRule ^ index.php [QSA,L]
+</IfModule>

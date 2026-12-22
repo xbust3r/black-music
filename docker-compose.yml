@@ -1,0 +1,20 @@
+services:
+  black-music:
+    container_name: black-music-php
+    build:
+      context: .
+      dockerfile: Dockerfile.php
+    security_opt:
+      - "no-new-privileges:true"
+    ports:
+      - "127.0.0.1:${BLACK_MUSIC_PORT:-8080}:80"
+    environment:
+      # For public internet-facing Docker deployments, set APP_ENV=production,
+      # an https:// APP_URL, and TRUSTED_PROXY_IPS=<proxy-ip-or-cidr> (e.g. 172.18.0.0/16).
+      APP_ENV: ${APP_ENV:-development}
+      APP_URL: ${APP_URL:-http://127.0.0.1:8080}
+      GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-http://127.0.0.1:8080/api/auth/callback}
+      TRUSTED_PROXY_IPS: ${TRUSTED_PROXY_IPS:-}
+    volumes:
+      - ./php/storage:/var/www/html/storage
+    restart: unless-stopped

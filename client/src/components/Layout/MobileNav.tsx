@@ -1,0 +1,311 @@
+import React, { useState } from 'react';
+import { NavLink, useLocation } from 'react-router-dom';
+import {
+  Clock,
+  Heart,
+  Home,
+  Library,
+  ListMusic,
+  Loader2,
+  LogOut,
+  Plus,
+  Settings,
+  Sparkles,
+  X,
+} from 'lucide-react';
+import { useLibrary } from '../../context/LibraryContext';
+import { useOwnerAuth } from '../../context/OwnerAuthContext';
+import { getMonogram } from '../../utils/format';
+import { SaenzLogo } from '../Brand/SaenzLogo';
+
+interface MobileNavProps {
+  playlistsDrawerOpen: boolean;
+  onPlaylistsDrawerOpenChange: (open: boolean) => void;
+  onCreatePlaylist: () => void;
+}
+
+export const MobileNav: React.FC<MobileNavProps> = ({
+  playlistsDrawerOpen,
+  onPlaylistsDrawerOpenChange,
+  onCreatePlaylist,
+}) => {
+  const { authStatus, playlists, demoMode, setDemoMode } = useLibrary();
+  const ownerAuth = useOwnerAuth();
+  const location = useLocation();
+  const [loggingOut, setLoggingOut] = useState(false);
+
+  const isPlaylistsRoute = location.pathname.startsWith('/playlists/');
+
+  const handleOwnerLogout = async () => {
+    if (loggingOut) return;
+    setLoggingOut(true);
+    try {
+      onPlaylistsDrawerOpenChange(false);
+      await ownerAuth.logout();
+    } finally {
+      setLoggingOut(false);
+    }
+  };
+
+  return (
+    <>
+      {/* Fixed Mobile Bottom Navigation Bar */}
+      <nav
+        aria-label="Navegación móvil"
+        className="fixed inset-x-0 bottom-0 z-30 border-t border-white/[0.08] bg-[#080D1B]/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-xl md:hidden"
+      >
+        <div className="grid h-16 grid-cols-5 items-center px-1">
+          <NavLink
+            to="/"
+            end
+            onClick={() => onPlaylistsDrawerOpenChange(false)}
+            className={({ isActive }) =>
+              `flex flex-col items-center justify-center gap-1 py-1 text-[10px] font-medium transition ${
+                isActive && !playlistsDrawerOpen ? 'text-[#2B82FF]' : 'text-[#9CA3AF] hover:text-white'
+              }`
+            }
+          >
+            <Home size={20} />
+            <span>Inicio</span>
+          </NavLink>
+
+          <NavLink
+            to="/library"
+            onClick={() => onPlaylistsDrawerOpenChange(false)}
+            className={({ isActive }) =>
+              `flex flex-col items-center justify-center gap-1 py-1 text-[10px] font-medium transition ${
+                isActive && !playlistsDrawerOpen ? 'text-[#2B82FF]' : 'text-[#9CA3AF] hover:text-white'
+              }`
+            }
+          >
+            <Library size={20} />
+            <span>Biblioteca</span>
+          </NavLink>
+
+          <NavLink
+            to="/favorites"
+            onClick={() => onPlaylistsDrawerOpenChange(false)}
+            className={({ isActive }) =>
+              `flex flex-col items-center justify-center gap-1 py-1 text-[10px] font-medium transition ${
+                isActive && !playlistsDrawerOpen ? 'text-[#2B82FF]' : 'text-[#9CA3AF] hover:text-white'
+              }`
+            }
+          >
+            <Heart size={20} />
+            <span>Favoritos</span>
+          </NavLink>
+
+          <button
+            type="button"
+            onClick={() => onPlaylistsDrawerOpenChange(!playlistsDrawerOpen)}
+            className={`flex flex-col items-center justify-center gap-1 py-1 text-[10px] font-medium transition ${
+              playlistsDrawerOpen || isPlaylistsRoute
+                ? 'text-[#2B82FF]'
+                : 'text-[#9CA3AF] hover:text-white'
+            }`}
+            aria-expanded={playlistsDrawerOpen}
+            aria-label="Abrir playlists y cuenta"
+          >
+            <ListMusic size={20} />
+            <span>Playlists</span>
+          </button>
+
+          <NavLink
+            to="/settings"
+            onClick={() => onPlaylistsDrawerOpenChange(false)}
+            className={({ isActive }) =>
+              `flex flex-col items-center justify-center gap-1 py-1 text-[10px] font-medium transition ${
+                isActive && !playlistsDrawerOpen ? 'text-[#2B82FF]' : 'text-[#9CA3AF] hover:text-white'
+              }`
+            }
+          >
+            <Settings size={20} />
+            <span>Ajustes</span>
+          </NavLink>
+        </div>
+      </nav>
+
+      {/* Mobile Playlists & Account Bottom Sheet */}
+      {playlistsDrawerOpen && (
+        <div
+          className="fixed inset-0 z-40 flex flex-col justify-end bg-black/70 backdrop-blur-sm md:hidden"
+          onClick={() => onPlaylistsDrawerOpenChange(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Playlists y menú privado"
+        >
+          <div
+            className="flex max-h-[82dvh] flex-col rounded-t-3xl border-t border-white/10 bg-[#0D1426] pb-[env(safe-area-inset-bottom)] shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Drag indicator */}
+            <div className="flex justify-center pt-3 pb-1">
+              <div className="h-1 w-10 rounded-full bg-white/15" />
+            </div>
+
+            {/* Sheet header */}
+            <div className="flex items-center justify-between border-b border-white/[0.08] px-5 py-3">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#0066FF]/35 bg-[#050811] p-1.5">
+                  <SaenzLogo className="h-full w-full" />
+                </div>
+                <div>
+                  <h2 className="text-sm font-bold leading-tight text-white">Tus Playlists</h2>
+                  <p className="text-[10px] uppercase tracking-widest text-[#9CA3AF]">
+                    Black Music · saenz.pe
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onPlaylistsDrawerOpenChange(false);
+                    onCreatePlaylist();
+                  }}
+                  className="flex items-center gap-1 rounded-full bg-[#0066FF] px-3 py-1.5 text-xs font-semibold text-white shadow-glow transition hover:bg-[#2B82FF]"
+                >
+                  <Plus size={14} />
+                  <span>Nueva Playlist</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onPlaylistsDrawerOpenChange(false)}
+                  className="rounded-lg p-1.5 text-[#9CA3AF] transition hover:bg-white/5 hover:text-white"
+                  aria-label="Cerrar menú de playlists"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+            </div>
+
+            {/* Playlists list & quick links */}
+            <div className="flex-1 overflow-y-auto px-4 py-3 space-y-3">
+              <NavLink
+                to="/recent"
+                onClick={() => onPlaylistsDrawerOpenChange(false)}
+                className={({ isActive }) =>
+                  `flex items-center gap-3 rounded-xl border border-white/[0.08] px-3.5 py-2.5 text-sm font-medium transition ${
+                    isActive
+                      ? 'bg-[#121C36] text-[#2B82FF]'
+                      : 'bg-[#121C36]/55 text-zinc-200 hover:bg-[#121C36]'
+                  }`
+                }
+              >
+                <Clock size={16} className="text-[#2B82FF]" />
+                <span>Escuchado recientemente</span>
+              </NavLink>
+
+              {playlists.length === 0 ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onPlaylistsDrawerOpenChange(false);
+                    onCreatePlaylist();
+                  }}
+                  className="flex w-full items-center justify-center gap-2 rounded-2xl border border-dashed border-white/15 px-4 py-6 text-xs text-[#9CA3AF] transition hover:border-[#0066FF]/60 hover:text-white"
+                >
+                  <Plus size={15} className="text-[#0066FF]" />
+                  <span>Crear tu primera playlist</span>
+                </button>
+              ) : (
+                <ul className="space-y-1">
+                  {playlists.map((pl) => (
+                    <li key={pl.id}>
+                      <NavLink
+                        to={`/playlists/${pl.id}`}
+                        onClick={() => onPlaylistsDrawerOpenChange(false)}
+                        className={({ isActive }) =>
+                          `flex items-center justify-between gap-3 rounded-xl px-3.5 py-3 text-sm transition ${
+                            isActive
+                              ? 'bg-[#121C36] font-semibold text-white'
+                              : 'text-zinc-300 hover:bg-white/[0.04]'
+                          }`
+                        }
+                      >
+                        <span className="flex min-w-0 items-center gap-3">
+                          <span
+                            className="h-3 w-3 shrink-0 rounded-full"
+                            style={{ backgroundColor: pl.coverColor || '#0066FF' }}
+                          />
+                          <span className="truncate">{pl.name}</span>
+                        </span>
+                        <span className="shrink-0 font-mono text-xs text-[#9CA3AF]">
+                          {pl.trackCount}
+                        </span>
+                      </NavLink>
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              {/* Demo mode toggle on mobile when Drive not connected */}
+              {(!authStatus.authenticated || demoMode) && (
+                <div
+                  className={`rounded-2xl border p-3.5 ${
+                    demoMode
+                      ? 'border-[#00FF66]/40 bg-[#00FF66]/10'
+                      : 'border-white/[0.08] bg-[#050811]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Sparkles size={15} className={demoMode ? 'text-[#00FF66]' : 'text-[#2B82FF]'} />
+                      <span className="text-xs font-semibold text-white">Modo Demo</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDemoMode(!demoMode);
+                        onPlaylistsDrawerOpenChange(false);
+                      }}
+                      className={`rounded-lg px-3 py-1 text-xs font-semibold transition ${
+                        demoMode
+                          ? 'bg-white/10 text-zinc-200'
+                          : 'bg-[#0066FF] text-white'
+                      }`}
+                    >
+                      {demoMode ? 'Salir' : 'Probar'}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Owner private session logout footer */}
+            {ownerAuth.ownerAuthEnabled && ownerAuth.authenticated && (
+              <div className="border-t border-white/[0.08] px-4 py-3">
+                <div className="flex items-center justify-between gap-3 rounded-2xl border border-white/[0.08] bg-[#050811] px-3.5 py-2.5">
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#0066FF]/20 font-mono text-xs font-bold text-[#93C5FD]">
+                      {getMonogram(ownerAuth.username)}
+                    </div>
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-semibold text-[#F3F4F6]">
+                        {ownerAuth.username ?? 'Propietario'}
+                      </p>
+                      <p className="text-[10px] text-[#9CA3AF]">Sesión privada</p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={loggingOut}
+                    onClick={() => void handleOwnerLogout()}
+                    className="flex shrink-0 items-center gap-1.5 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs font-semibold text-rose-200 transition hover:bg-rose-500/20 disabled:opacity-50"
+                  >
+                    {loggingOut ? (
+                      <Loader2 size={13} className="animate-spin" />
+                    ) : (
+                      <LogOut size={13} />
+                    )}
+                    <span>Cerrar sesión</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </>
+  );
+};

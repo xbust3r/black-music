@@ -1,0 +1,29 @@
+# Optional Traefik overlay for local HTTPS `.test` development (https://black-music.test).
+# Usage: make up-test
+#   or:  docker compose -f docker-compose.yml -f docker-compose.traefik.yml up -d --build
+# Prerequisite: running Traefik reverse proxy on external network `services_network`
+# and `127.0.0.1 black-music.test` in `/etc/hosts`.
+services:
+  black-music:
+    ports: !reset []
+    environment:
+      APP_URL: ${APP_URL:-https://black-music.test}
+      GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-https://black-music.test/api/auth/callback}
+    networks:
+      - services_network
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=services_network"
+      - "traefik.http.routers.black-music.rule=Host(`black-music.test`)"
+      - "traefik.http.routers.black-music.entrypoints=websecure"
+      - "traefik.http.routers.black-music.tls=true"
+      - "traefik.http.services.black-music.loadbalancer.server.port=80"
+      - "traefik.http.routers.black-music-http.rule=Host(`black-music.test`)"
+      - "traefik.http.routers.black-music-http.entrypoints=web"
+      - "traefik.http.routers.black-music-http.middlewares=black-music-https-redirect"
+      - "traefik.http.middlewares.black-music-https-redirect.redirectscheme.scheme=https"
+      - "traefik.http.middlewares.black-music-https-redirect.redirectscheme.permanent=false"
+
+networks:
+  services_network:
+    external: true

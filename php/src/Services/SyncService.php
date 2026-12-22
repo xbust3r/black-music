@@ -1,0 +1,683 @@
+<?php
+declare(strict_types=1);
+
+namespace BlackMusic\Services;
+
+use BlackMusic\Config;
+use BlackMusic\Http\HttpException;
+use BlackMusic\Http\Response;
+use PDO;
+
+final class SyncService
+{
+    public const MAX_SYNC_DEPTH = 10;
+    private const STALE_SYNC_SECONDS = 300; // 5 minutes
+    public const MAX_COVER_SIZE_BYTES = 5242880; // 5 MiB
+
+    private const ALLOWED_COVER_IMAGE_MIMES = [
+        'image/jpeg' => true,
+        'image/png' => true,
+        'image/webp' => true,
+    ];
+
+    private const COVER_EXTENSIONS = [
+        'jpg' => true,
+        'jpeg' => true,
+        'png' => true,
+        'webp' => true,
+    ];
+
+    private const COVER_PRIORITY_PREFIXES = [
+        'cover',
+        'folder',
+        'front',
+        'album',
+        'artwork',
+        'thumb',
+        'disc',
+    ];
+
+    public function __construct(
+        private readonly PDO $pdo,
+        private readonly DriveService $drive,
+        private readonly SettingsService $settings,
+        private readonly Config $config,
+    ) {}
+
+    /**
+     * Strict audio MIME normalization (Astra security rule):
+     * Extension fallback is ONLY allowed when Drive's MIME is missing,
+     * generic binary (application/octet-stream), or an audio/* subtype.
+     * Explicit non-audio MIMEs (e.g. application/pdf, text/html) MUST be rejected even with .mp3!
+     */
+    public static function normalizeAudioMime(?string $mimeType, string $fileName): ?string
+    {
+        $loweredMime = $mimeType !== null ? strtolower(trim($mimeType)) : '';
+        if (isset(DriveService::ALLOWED_AUDIO_MIMES[$loweredMime])) {
+            return $loweredMime;
+        }
+
+        $allowExtensionFallback =
+            $loweredMime === '' ||
+            $loweredMime === 'application/octet-stream' ||
+            str_starts_with($loweredMime, 'audio/');
+
+        if (!$allowExtensionFallback) {
+            return null;
+        }
+
+        $ext = strtolower((string) pathinfo($fileName, PATHINFO_EXTENSION));
+        if ($ext !== '') {
+            $dotExt = '.' . $ext;
+            if (isset(DriveService::AUDIO_EXTENSION_TO_MIME[$dotExt])) {
+                return DriveService::AUDIO_EXTENSION_TO_MIME[$dotExt];
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Selects the best valid cover image Drive file ID from a folder's entries (ZERO extra Drive API calls).
+     * Strictly allows only JPEG/PNG/WebP <= 5 MiB (NEVER SVG or HTML).
+     *
+     * @param list<array<string, mixed>> $files
+     */
+    public static function selectFolderCoverId(array $files, bool $hasAudioInFolder): ?string
+    {
+        $bestPriorityRank = PHP_INT_MAX;
+        $bestPriorityId = null;
+        $firstValidImageId = null;
+
+        foreach ($files as $file) {
+            $fileId = is_string($file['id'] ?? null) ? $file['id'] : '';
+            if (!DriveService::isValidDriveId($fileId)) {
+                continue;
+            }
+
+            $mime = is_string($file['mimeType'] ?? null) ? strtolower(trim($file['mimeType'])) : '';
+            if (!isset(self::ALLOWED_COVER_IMAGE_MIMES[$mime])) {
+                continue;
+            }
+
+            $size = isset($file['size']) && is_numeric($file['size']) ? (int) $file['size'] : 0;
+            if ($size <= 0 || $size > self::MAX_COVER_SIZE_BYTES) {
+                continue;
+            }
+
+            if ($firstValidImageId === null) {
+                $firstValidImageId = $fileId;
+            }
+
+            $fileName = is_string($file['name'] ?? null) ? trim($file['name']) : '';
+            $ext = strtolower((string) pathinfo($fileName, PATHINFO_EXTENSION));
+            if ($ext === '' || !isset(self::COVER_EXTENSIONS[$ext])) {
+                continue;
+            }
+
+            $base = strtolower(trim((string) pathinfo($fileName, PATHINFO_FILENAME)));
+            foreach (self::COVER_PRIORITY_PREFIXES as $rank => $prefix) {
+                if ($base === $prefix || str_starts_with($base, $prefix)) {
+                    if ($rank < $bestPriorityRank) {
+                        $bestPriorityRank = $rank;
+                        $bestPriorityId = $fileId;
+                    }
+                    break;
+                }
+            }
+        }
+
+        if ($bestPriorityId !== null) {
+            return $bestPriorityId;
+        }
+
+        return $hasAudioInFolder ? $firstValidImageId : null;
+    }
+
+    /**
+     * Parses track metadata from Drive filename & relative folder path.
+     *
+     * @return array{title: string, artist: string, album: string}
+     */
+    public static function parseTrackMetadata(string $fileName, string $folderPath): array
+    {
+        $ext = (string) pathinfo($fileName, PATHINFO_EXTENSION);
+        $base = $ext !== '' ? substr($fileName, 0, -(strlen($ext) + 1)) : $fileName;
+        $base = trim($base);
+        if ($base === '') {
+            $base = trim($fileName) !== '' ? trim($fileName) : 'Untitled Track';
+        }
+
+        // Strip leading track numbers like "01 - ", "01. ", "1) ", or "01 "
+        $cleaned = trim((string) (preg_replace('/^\d{1,3}\s*(?:[-._)]\s*|\s+(?=\S))/', '', $base) ?? $base));
+        if ($cleaned === '') {
+            $cleaned = $base;
+        }
+
+        $rawDashParts = preg_split('/\s+-\s+/', $cleaned) ?: [];
+        $dashParts = [];
+        foreach ($rawDashParts as $part) {
+            $t = trim($part);
+            if ($t !== '') {
+                $dashParts[] = $t;
+            }
+        }
+
+        $pathParts = [];
+        foreach (explode('/', $folderPath) as $part) {
+            $t = trim($part);
+            if ($t !== '') {
+                $pathParts[] = $t;
+            }
+        }
+
+        $artist = '';
+        $album = '';
+        $title = $cleaned;
+
+        if (count($dashParts) >= 3) {
+            $artist = $dashParts[0];
+            $album = $dashParts[1];
+            $title = implode(' - ', array_slice($dashParts, 2));
+        } elseif (count($dashParts) === 2) {
+            $artist = $dashParts[0];
+            $title = $dashParts[1];
+        }
+
+        if ($album === '' && count($pathParts) >= 1) {
+            $album = $pathParts[count($pathParts) - 1];
+        }
+        if ($artist === '' && count($pathParts) >= 2) {
+            $artist = $pathParts[count($pathParts) - 2];
+        }
+
+        return [
+            'title' => mb_substr($title !== '' ? $title : 'Untitled Track', 0, 300, 'UTF-8'),
+            'artist' => mb_substr($artist !== '' ? $artist : 'Unknown Artist', 0, 200, 'UTF-8'),
+            'album' => mb_substr($album !== '' ? $album : 'Unknown Album', 0, 200, 'UTF-8'),
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function getStatus(): array
+    {
+        $folderId = $this->settings->get('selected_folder_id');
+        $folderName = $this->settings->get('selected_folder_name');
+        $lastSyncAt = $this->settings->get('last_sync_at');
+
+        $default = [
+            'status' => 'idle',
+            'folderId' => $folderId,
+            'folderName' => $folderName,
+            'startedAt' => null,
+            'finishedAt' => null,
+            'lastSyncAt' => $lastSyncAt,
+            'foldersScanned' => 0,
+            'filesFound' => 0,
+            'tracksAdded' => 0,
+            'tracksUpdated' => 0,
+            'tracksRemoved' => 0,
+            'error' => null,
+        ];
+
+        $raw = $this->settings->get('sync_status_json');
+        if ($raw === null || $raw === '') {
+            return $default;
+        }
+
+        $decoded = json_decode($raw, true);
+        if (!is_array($decoded)) {
+            return $default;
+        }
+
+        $status = array_merge($default, $decoded);
+        if ($status['status'] !== 'syncing') {
+            $status['folderId'] = $folderId;
+            $status['folderName'] = $folderName;
+        }
+        $status['lastSyncAt'] = $lastSyncAt ?? $status['lastSyncAt'];
+        unset($status['heartbeatAt']);
+
+        return $status;
+    }
+
+    /**
+     * Runs synchronous shared-hosting-safe BFS Drive folder sync with incremental SQLite progress
+     * and zero-extra-call folder cover art detection & inheritance.
+     *
+     * @return array<string, mixed>
+     */
+    public function runSync(): array
+    {
+        $existingRaw = $this->settings->get('sync_status_json');
+        if ($existingRaw !== null && $existingRaw !== '') {
+            $existing = json_decode($existingRaw, true);
+            if (
+                is_array($existing) &&
+                ($existing['status'] ?? '') === 'syncing' &&
+                isset($existing['heartbeatAt']) &&
+                is_int($existing['heartbeatAt']) &&
+                (time() - $existing['heartbeatAt']) < self::STALE_SYNC_SECONDS
+            ) {
+                return $this->getStatus();
+            }
+        }
+
+        $folderId = $this->settings->get('selected_folder_id');
+        $folderName = $this->settings->get('selected_folder_name');
+
+        if ($folderId === null || $folderId === '' || $folderName === null || $folderName === '') {
+            throw new HttpException(
+                400,
+                'NO_FOLDER_SELECTED',
+                'Please select a Google Drive music folder before syncing'
+            );
+        }
+
+        @set_time_limit(180);
+        @ignore_user_abort(true);
+
+        return $this->syncTree(
+            fn (string $id, ?string $pageToken): array => $this->drive->listFolderChildren($id, $pageToken),
+            $folderId,
+            $folderName
+        );
+    }
+
+    /**
+     * Core BFS synchronization engine (injectable folder lister for automated testing).
+     *
+     * @param callable(string, ?string): array{files: list<array<string, mixed>>, nextPageToken: ?string} $listChildrenFn
+     * @return array<string, mixed>
+     */
+    public function syncTree(callable $listChildrenFn, string $folderId, string $folderName): array
+    {
+        $startedAt = gmdate('Y-m-d\TH:i:s\Z');
+        $progress = [
+            'status' => 'syncing',
+            'folderId' => $folderId,
+            'folderName' => $folderName,
+            'startedAt' => $startedAt,
+            'finishedAt' => null,
+            'lastSyncAt' => $this->settings->get('last_sync_at'),
+            'foldersScanned' => 0,
+            'filesFound' => 0,
+            'tracksAdded' => 0,
+            'tracksUpdated' => 0,
+            'tracksRemoved' => 0,
+            'error' => null,
+            'heartbeatAt' => time(),
+        ];
+        $this->persistProgress($progress);
+
+        /** @var array<string, true> $visitedFolderIds */
+        $visitedFolderIds = [];
+        /** @var array<string, true> $seenTrackIds */
+        $seenTrackIds = [];
+        /** @var list<array{folderId: string, folderPath: string, depth: int, inheritedCoverId: ?string}> $queue */
+        $queue = [['folderId' => $folderId, 'folderPath' => '', 'depth' => 0, 'inheritedCoverId' => null]];
+
+        $checkExistingStmt = $this->pdo->prepare(
+            'SELECT name, title, artist, album, mime_type, size_bytes, folder_id, folder_path, thumbnail_url, md5_checksum, drive_modified_time, is_available
+             FROM tracks
+             WHERE id = ?'
+        );
+        $upsertStmt = $this->pdo->prepare(
+            'INSERT INTO tracks (
+                id, name, title, artist, album, mime_type, size_bytes, duration_ms,
+                folder_id, folder_path, thumbnail_url, md5_checksum,
+                is_favorite, play_count, last_played_at, drive_modified_time,
+                is_available, created_at, updated_at
+            ) VALUES (
+                ?, ?, ?, ?, ?, ?, ?, NULL,
+                ?, ?, ?, ?,
+                0, 0, NULL, ?,
+                1, ?, ?
+            )
+            ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                title = excluded.title,
+                artist = excluded.artist,
+                album = excluded.album,
+                mime_type = excluded.mime_type,
+                size_bytes = excluded.size_bytes,
+                folder_id = excluded.folder_id,
+                folder_path = excluded.folder_path,
+                thumbnail_url = excluded.thumbnail_url,
+                md5_checksum = excluded.md5_checksum,
+                drive_modified_time = excluded.drive_modified_time,
+                is_available = 1,
+                updated_at = excluded.updated_at'
+        );
+
+        try {
+            while ($queue !== []) {
+                $current = array_shift($queue);
+                if ($current['depth'] > self::MAX_SYNC_DEPTH) {
+                    continue;
+                }
+                if (isset($visitedFolderIds[$current['folderId']])) {
+                    continue;
+                }
+                $visitedFolderIds[$current['folderId']] = true;
+                $progress['foldersScanned']++;
+
+                // Collect all children of this folder across pages so cover images anywhere
+                // in the folder apply to all tracks & child folders with zero extra API calls
+                /** @var list<array<string, mixed>> $folderFiles */
+                $folderFiles = [];
+                $pageToken = null;
+                do {
+                    $page = $listChildrenFn($current['folderId'], $pageToken);
+                    $pageToken = $page['nextPageToken'];
+                    foreach ($page['files'] as $entry) {
+                        $folderFiles[] = $entry;
+                    }
+                } while ($pageToken !== null && $pageToken !== '');
+
+                /** @var list<array{id: string, name: string, mime: string, raw: array<string, mixed>}> $audioEntries */
+                $audioEntries = [];
+                /** @var list<array{id: string, name: string}> $subFolders */
+                $subFolders = [];
+
+                foreach ($folderFiles as $file) {
+                    $fileId = is_string($file['id'] ?? null) ? $file['id'] : '';
+                    if (!DriveService::isValidDriveId($fileId)) {
+                        continue;
+                    }
+
+                    $fileName = is_string($file['name'] ?? null) ? $file['name'] : '';
+                    $fileMime = is_string($file['mimeType'] ?? null) ? $file['mimeType'] : '';
+
+                    if ($fileMime === DriveService::FOLDER_MIME_TYPE) {
+                        $subFolders[] = ['id' => $fileId, 'name' => $fileName];
+                        continue;
+                    }
+
+                    $normalizedMime = self::normalizeAudioMime($fileMime, $fileName);
+                    if ($normalizedMime !== null) {
+                        $audioEntries[] = [
+                            'id' => $fileId,
+                            'name' => $fileName,
+                            'mime' => $normalizedMime,
+                            'raw' => $file,
+                        ];
+                    }
+                }
+
+                // Resolve folder cover: prefer this folder's cover, else inherit from parent folder
+                $ownCoverId = self::selectFolderCoverId($folderFiles, $audioEntries !== []);
+                $resolvedCoverId = $ownCoverId ?? $current['inheritedCoverId'];
+                $thumbnailUrl = ($resolvedCoverId !== null && DriveService::isValidDriveId($resolvedCoverId))
+                    ? ('/api/artwork/' . $resolvedCoverId)
+                    : null;
+
+                // Enqueue child folders with resolvedCoverId for inheritance (e.g. Album/CD1/)
+                if ($current['depth'] < self::MAX_SYNC_DEPTH) {
+                    foreach ($subFolders as $sub) {
+                        if (!isset($visitedFolderIds[$sub['id']])) {
+                            $childPath = $current['folderPath'] !== ''
+                                ? ($current['folderPath'] . '/' . $sub['name'])
+                                : $sub['name'];
+                            $queue[] = [
+                                'folderId' => $sub['id'],
+                                'folderPath' => $childPath,
+                                'depth' => $current['depth'] + 1,
+                                'inheritedCoverId' => $resolvedCoverId,
+                            ];
+                        }
+                    }
+                }
+
+                if ($audioEntries !== []) {
+                    $this->pdo->beginTransaction();
+                    try {
+                        foreach ($audioEntries as $audio) {
+                            $progress['filesFound']++;
+                            $seenTrackIds[$audio['id']] = true;
+
+                            $outcome = $this->upsertTrackWithDiff(
+                                $checkExistingStmt,
+                                $upsertStmt,
+                                $audio['id'],
+                                $audio['name'],
+                                $audio['mime'],
+                                $audio['raw'],
+                                $current['folderId'],
+                                $current['folderPath'],
+                                $thumbnailUrl
+                            );
+
+                            if ($outcome === 'added') {
+                                $progress['tracksAdded']++;
+                            } elseif ($outcome === 'updated') {
+                                $progress['tracksUpdated']++;
+                            }
+                        }
+                        $this->pdo->commit();
+                    } catch (\Throwable $folderErr) {
+                        if ($this->pdo->inTransaction()) {
+                            $this->pdo->rollBack();
+                        }
+                        throw $folderErr;
+                    }
+                }
+
+                $progress['heartbeatAt'] = time();
+                $this->persistProgress($progress);
+            }
+
+            // Soft-remove tracks no longer present in the synced folder tree in a single transaction
+            $availableRows = $this->pdo->query('SELECT id FROM tracks WHERE is_available = 1')->fetchAll();
+            $markUnavailableStmt = $this->pdo->prepare(
+                'UPDATE tracks SET is_available = 0, updated_at = ? WHERE id = ?'
+            );
+            $finishedAt = gmdate('Y-m-d\TH:i:s\Z');
+
+            $removed = 0;
+            $this->pdo->beginTransaction();
+            try {
+                foreach ($availableRows as $row) {
+                    $id = (string) $row['id'];
+                    if (!isset($seenTrackIds[$id])) {
+                        $markUnavailableStmt->execute([$finishedAt, $id]);
+                        $removed++;
+                    }
+                }
+                $this->pdo->commit();
+            } catch (\Throwable $remErr) {
+                if ($this->pdo->inTransaction()) {
+                    $this->pdo->rollBack();
+                }
+                throw $remErr;
+            }
+
+            $this->settings->set('last_sync_at', $finishedAt);
+
+            $progress['status'] = 'completed';
+            $progress['finishedAt'] = $finishedAt;
+            $progress['lastSyncAt'] = $finishedAt;
+            $progress['tracksRemoved'] = $removed;
+            $progress['error'] = null;
+            $progress['heartbeatAt'] = time();
+            $this->persistProgress($progress);
+
+            unset($progress['heartbeatAt']);
+            return $progress;
+        } catch (\Throwable $e) {
+            $finishedAt = gmdate('Y-m-d\TH:i:s\Z');
+            $message = $e instanceof HttpException
+                ? $e->getMessage()
+                : 'Folder synchronization failed due to an upstream error';
+
+            Response::logError('Drive folder sync failed', [
+                'code' => $e instanceof HttpException ? $e->errorCode : 'SYNC_ERROR',
+            ], $this->config->errorLogPath);
+
+            $progress['status'] = 'error';
+            $progress['finishedAt'] = $finishedAt;
+            $progress['error'] = $message;
+            $progress['heartbeatAt'] = time();
+            $this->persistProgress($progress);
+
+            unset($progress['heartbeatAt']);
+            return $progress;
+        }
+    }
+
+    /**
+     * Public helper for incremental diff upsert (also directly testable).
+     *
+     * @param array<string, mixed> $file
+     * @return 'added'|'updated'|'unchanged'|'skipped'
+     */
+    public function upsertDiscoveredFile(
+        array $file,
+        string $folderId,
+        string $folderPath,
+        ?string $thumbnailUrl = null,
+    ): string {
+        $fileId = is_string($file['id'] ?? null) ? $file['id'] : '';
+        if (!DriveService::isValidDriveId($fileId)) {
+            return 'skipped';
+        }
+        $fileName = is_string($file['name'] ?? null) ? $file['name'] : '';
+        $fileMime = is_string($file['mimeType'] ?? null) ? $file['mimeType'] : '';
+        $normalizedMime = self::normalizeAudioMime($fileMime, $fileName);
+        if ($normalizedMime === null) {
+            return 'skipped';
+        }
+
+        $checkExistingStmt = $this->pdo->prepare(
+            'SELECT name, title, artist, album, mime_type, size_bytes, folder_id, folder_path, thumbnail_url, md5_checksum, drive_modified_time, is_available
+             FROM tracks
+             WHERE id = ?'
+        );
+        $upsertStmt = $this->pdo->prepare(
+            'INSERT INTO tracks (
+                id, name, title, artist, album, mime_type, size_bytes, duration_ms,
+                folder_id, folder_path, thumbnail_url, md5_checksum,
+                is_favorite, play_count, last_played_at, drive_modified_time,
+                is_available, created_at, updated_at
+            ) VALUES (
+                ?, ?, ?, ?, ?, ?, ?, NULL,
+                ?, ?, ?, ?,
+                0, 0, NULL, ?,
+                1, ?, ?
+            )
+            ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                title = excluded.title,
+                artist = excluded.artist,
+                album = excluded.album,
+                mime_type = excluded.mime_type,
+                size_bytes = excluded.size_bytes,
+                folder_id = excluded.folder_id,
+                folder_path = excluded.folder_path,
+                thumbnail_url = excluded.thumbnail_url,
+                md5_checksum = excluded.md5_checksum,
+                drive_modified_time = excluded.drive_modified_time,
+                is_available = 1,
+                updated_at = excluded.updated_at'
+        );
+
+        return $this->upsertTrackWithDiff(
+            $checkExistingStmt,
+            $upsertStmt,
+            $fileId,
+            $fileName,
+            $normalizedMime,
+            $file,
+            $folderId,
+            $folderPath,
+            $thumbnailUrl
+        );
+    }
+
+    /**
+     * Skips SQL UPDATE when all synced metadata fields + thumbnail_url + availability are unchanged.
+     *
+     * @param array<string, mixed> $file
+     * @return 'added'|'updated'|'unchanged'
+     */
+    private function upsertTrackWithDiff(
+        \PDOStatement $checkExistingStmt,
+        \PDOStatement $upsertStmt,
+        string $fileId,
+        string $fileName,
+        string $normalizedMime,
+        array $file,
+        string $folderId,
+        string $folderPath,
+        ?string $thumbnailUrl,
+    ): string {
+        $metadata = self::parseTrackMetadata($fileName, $folderPath);
+        $truncatedName = mb_substr($fileName, 0, 500, 'UTF-8');
+        $truncatedPath = mb_substr($folderPath, 0, 1000, 'UTF-8');
+        $sizeBytes = isset($file['size']) && is_numeric($file['size'])
+            ? max(0, (int) $file['size'])
+            : 0;
+        $md5 = is_string($file['md5Checksum'] ?? null) ? $file['md5Checksum'] : null;
+        $modTime = is_string($file['modifiedTime'] ?? null) ? $file['modifiedTime'] : null;
+
+        $checkExistingStmt->execute([$fileId]);
+        $existing = $checkExistingStmt->fetch();
+
+        if (is_array($existing)) {
+            $existingThumb = $existing['thumbnail_url'] !== null ? (string) $existing['thumbnail_url'] : null;
+            $existingMd5 = $existing['md5_checksum'] !== null ? (string) $existing['md5_checksum'] : null;
+            $existingModTime = $existing['drive_modified_time'] !== null ? (string) $existing['drive_modified_time'] : null;
+
+            $isUnchanged =
+                (string) $existing['name'] === $truncatedName &&
+                (string) $existing['title'] === $metadata['title'] &&
+                (string) $existing['artist'] === $metadata['artist'] &&
+                (string) $existing['album'] === $metadata['album'] &&
+                (string) $existing['mime_type'] === $normalizedMime &&
+                (int) $existing['size_bytes'] === $sizeBytes &&
+                (string) $existing['folder_id'] === $folderId &&
+                (string) $existing['folder_path'] === $truncatedPath &&
+                $existingThumb === $thumbnailUrl &&
+                $existingMd5 === $md5 &&
+                $existingModTime === $modTime &&
+                (int) $existing['is_available'] === 1;
+
+            if ($isUnchanged) {
+                return 'unchanged';
+            }
+        }
+
+        $now = gmdate('Y-m-d\TH:i:s\Z');
+        $upsertStmt->execute([
+            $fileId,
+            $truncatedName,
+            $metadata['title'],
+            $metadata['artist'],
+            $metadata['album'],
+            $normalizedMime,
+            $sizeBytes,
+            $folderId,
+            $truncatedPath,
+            $thumbnailUrl,
+            $md5,
+            $modTime,
+            $now,
+            $now,
+        ]);
+
+        return is_array($existing) ? 'updated' : 'added';
+    }
+
+    /**
+     * @param array<string, mixed> $progress
+     */
+    private function persistProgress(array $progress): void
+    {
+        $encoded = json_encode($progress, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        if ($encoded !== false) {
+            $this->settings->set('sync_status_json', $encoded);
+        }
+    }
+}

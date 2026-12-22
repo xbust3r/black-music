@@ -1,0 +1,25 @@
+{
+  "name": "black-music",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Private, local-only Spotify-style music player powered by your own Google Drive.",
+  "scripts": {
+    "install:all": "npm install && npm --prefix server install && npm --prefix client install",
+    "dev": "concurrently -n API,WEB -c cyan,green \"npm --prefix server run dev\" \"npm --prefix client run dev\"",
+    "build": "npm --prefix client run build && npm --prefix server run build",
+    "start": "NODE_ENV=production node server/dist/index.js",
+    "typecheck": "npm --prefix server run typecheck && npm --prefix client run typecheck",
+    "test": "npm --prefix server test",
+    "build:php": "node scripts/package-php.mjs",
+    "lint:php": "docker run --rm -v \"$PWD:/app\" -w /app php:8.5-cli sh -c 'find php -name \"*.php\" -print0 | xargs -0 -n1 php -l'",
+    "test:php": "docker run --rm -v \"$PWD:/app\" -w /app php:8.5-cli php php/tests/run.php",
+    "docker:php": "docker compose up -d --build",
+    "docker:php:down": "docker compose down"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  }
+}

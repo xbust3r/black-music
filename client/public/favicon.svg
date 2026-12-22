@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
+  <defs>
+    <radialGradient id="saenz-glow-blue" cx="28%" cy="22%" r="55%">
+      <stop offset="0%" stop-color="#0066FF" stop-opacity="0.30" />
+      <stop offset="100%" stop-color="#050811" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="saenz-glow-green" cx="76%" cy="80%" r="55%">
+      <stop offset="0%" stop-color="#00FF66" stop-opacity="0.22" />
+      <stop offset="100%" stop-color="#050811" stop-opacity="0" />
+    </radialGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="#050811" />
+  <rect width="64" height="64" rx="14" fill="url(#saenz-glow-blue)" />
+  <rect width="64" height="64" rx="14" fill="url(#saenz-glow-green)" />
+  <rect x="0.75" y="0.75" width="62.5" height="62.5" rx="13.25" stroke="#FFFFFF" stroke-opacity="0.1" stroke-width="1.5" />
+  <g transform="translate(8.5, 6.2) scale(0.095)">
+    <path d="M434 123L353 200.5L315 164.5L368.047 115H187.5L117 181.695V182.821L290.454 342.44L253.157 380.096L62 204V161L167 62H434V123Z" fill="#2A78B6" />
+    <path d="M62 416.096L143 338.596L181 374.596L127.953 424.096L308.5 424.096L379 357.4L379 356.274L205.546 196.655L242.843 159L434 335.096L434 378.096L329 477.096L62 477.096L62 416.096Z" fill="#40AE71" />
+  </g>
+</svg>
