@@ -15,7 +15,9 @@ import {
 import { formatBytes } from '../../utils/format';
 
 function formatLimitLabel(mb: AudioCacheMaxMb): string {
-  return mb === 1024 ? '1 GB' : `${mb} MB`;
+  if (mb === 0) return 'Ilimitado';
+  if (mb >= 1024) return `${mb / 1024} GB`;
+  return `${mb} MB`;
 }
 
 export const AudioCacheSection: React.FC = () => {
@@ -80,8 +82,11 @@ export const AudioCacheSection: React.FC = () => {
     }
   };
 
+  const isUnlimited = selectedMaxMb === 0 || stats.maxBytes === 0;
   const usagePercent =
-    stats.maxBytes > 0 ? Math.min(100, Math.round((stats.totalBytes / stats.maxBytes) * 100)) : 0;
+    !isUnlimited && stats.maxBytes > 0
+      ? Math.min(100, Math.round((stats.totalBytes / stats.maxBytes) * 100))
+      : 0;
 
   return (
     <section className="rounded-2xl border border-white/[0.08] bg-[#0D1426]/85 p-6 space-y-5 backdrop-blur-sm">
@@ -134,8 +139,16 @@ export const AudioCacheSection: React.FC = () => {
             <HardDrive size={14} className="text-[#2B82FF]" />
             <span>
               {stats.count} {stats.count === 1 ? 'canción' : 'canciones'} en caché ·{' '}
-              <span className="font-mono text-[#93C5FD]">{formatBytes(stats.totalBytes)}</span> de{' '}
-              <span className="font-mono text-zinc-300">{formatLimitLabel(selectedMaxMb)}</span>
+              <span className="font-mono text-[#93C5FD]">{formatBytes(stats.totalBytes)}</span>
+              {isUnlimited ? (
+                <span className="text-zinc-400"> (Ilimitado)</span>
+              ) : (
+                <>
+                  {' '}
+                  de{' '}
+                  <span className="font-mono text-zinc-300">{formatLimitLabel(selectedMaxMb)}</span>
+                </>
+              )}
             </span>
           </div>
 
@@ -152,12 +165,20 @@ export const AudioCacheSection: React.FC = () => {
           <div className="h-2 w-full overflow-hidden rounded-full bg-[#121C36]">
             <div
               className="h-full rounded-full bg-gradient-to-r from-[#0066FF] to-[#00FF66] transition-[width] duration-300"
-              style={{ width: `${usagePercent}%` }}
+              style={{ width: isUnlimited ? (stats.totalBytes > 0 ? '100%' : '0%') : `${usagePercent}%` }}
             />
           </div>
           <div className="mt-1.5 flex items-center justify-between text-[11px] text-[#9CA3AF]">
-            <span>Espacio utilizado en IndexedDB ({usagePercent}%)</span>
-            <span>Evicción automática LRU por uso reciente</span>
+            <span>
+              {isUnlimited
+                ? 'Modo ilimitado activo (sujeto a la cuota disponible de tu navegador)'
+                : `Espacio utilizado en IndexedDB (${usagePercent}%)`}
+            </span>
+            <span>
+              {isUnlimited
+                ? 'Libera espacio automáticamente si el navegador alcanza su cuota'
+                : 'Evicción automática LRU por uso reciente'}
+            </span>
           </div>
         </div>
 

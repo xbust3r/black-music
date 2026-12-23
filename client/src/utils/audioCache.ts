@@ -27,8 +27,10 @@ const PREF_CACHE_ENABLED_KEY = 'bm_ui_cache_enabled';
 const PREF_CACHE_MAX_MB_KEY = 'bm_ui_cache_max_mb';
 const PREF_CACHE_SAVED_BYTES_KEY = 'bm_ui_cache_saved_bytes';
 
-export type AudioCacheMaxMb = 150 | 300 | 500 | 1024;
-export const AUDIO_CACHE_LIMIT_OPTIONS: ReadonlyArray<AudioCacheMaxMb> = [150, 300, 500, 1024];
+export type AudioCacheMaxMb = 150 | 300 | 500 | 1024 | 5120 | 0;
+export const AUDIO_CACHE_LIMIT_OPTIONS: ReadonlyArray<AudioCacheMaxMb> = [
+  150, 300, 500, 1024, 5120, 0,
+];
 
 export const MAX_SINGLE_TRACK_CACHE_BYTES = 25 * 1024 * 1024; // 25 MiB
 const MAX_CHUNK_REQUESTS = 20;
@@ -233,8 +235,16 @@ export function setAudioCacheEnabled(enabled: boolean): void {
 export function getAudioCacheMaxMb(): AudioCacheMaxMb {
   try {
     const raw = window.localStorage.getItem(PREF_CACHE_MAX_MB_KEY);
-    const parsed = raw ? Number.parseInt(raw, 10) : 300;
-    if (parsed === 150 || parsed === 300 || parsed === 500 || parsed === 1024) {
+    if (raw === null) return 300;
+    const parsed = Number.parseInt(raw, 10);
+    if (
+      parsed === 150 ||
+      parsed === 300 ||
+      parsed === 500 ||
+      parsed === 1024 ||
+      parsed === 5120 ||
+      parsed === 0
+    ) {
       return parsed;
     }
     return 300;
@@ -244,7 +254,8 @@ export function getAudioCacheMaxMb(): AudioCacheMaxMb {
 }
 
 export function getAudioCacheMaxBytes(): number {
-  return getAudioCacheMaxMb() * 1024 * 1024;
+  const mb = getAudioCacheMaxMb();
+  return mb === 0 ? 0 : mb * 1024 * 1024;
 }
 
 export function getBandwidthSavedBytes(): number {
@@ -391,6 +402,8 @@ async function evictEntriesToBudget(
   excludeTrackId?: string,
   extraBytesNeeded = 0
 ): Promise<void> {
+  if (maxBytes <= 0) return;
+
   const entries = await listEntriesByLru(db);
   let totalBytes = entries.reduce((sum, item) => sum + item.sizeBytes, 0);
 
@@ -424,12 +437,14 @@ export async function setAudioCacheMaxMb(mb: AudioCacheMaxMb): Promise<void> {
   } catch {
     // Ignore storage errors
   }
-  const db = await openCacheDb();
-  if (db) {
-    try {
-      await evictEntriesToBudget(db, mb * 1024 * 1024);
-    } catch {
-      // Ignore eviction error
+  if (mb > 0) {
+    const db = await openCacheDb();
+    if (db) {
+      try {
+        await evictEntriesToBudget(db, mb * 1024 * 1024);
+      } catch {
+        // Ignore eviction error
+      }
     }
   }
   notifyListeners();
@@ -544,7 +559,8 @@ export async function putCachedTrackBlob(
 
   const sizeBytes = blob.size;
   const maxBytes = getAudioCacheMaxBytes();
-  if (sizeBytes <= 0 || sizeBytes > MAX_SINGLE_TRACK_CACHE_BYTES || sizeBytes > maxBytes) {
+  const isUnlimited = maxBytes === 0;
+  if (sizeBytes <= 0 || sizeBytes > MAX_SINGLE_TRACK_CACHE_BYTES || (!isUnlimited && sizeBytes > maxBytes)) {
     return false;
   }
 
@@ -573,7 +589,9 @@ export async function putCachedTrackBlob(
   };
 
   try {
-    await evictEntriesToBudget(db, maxBytes, trackId, sizeBytes);
+    if (!isUnlimited) {
+      await evictEntriesToBudget(db, maxBytes, trackId, sizeBytes);
+    }
     if (writeEpoch !== cacheEpoch) return false;
     const ok = await attemptWrite();
     if (ok) {
@@ -588,8 +606,14 @@ export async function putCachedTrackBlob(
 
     if (isQuotaError && writeEpoch === cacheEpoch) {
       try {
-        // Evict aggressively down to half the configured limit and retry once
-        await evictEntriesToBudget(db, Math.floor(maxBytes / 2), trackId, sizeBytes);
+        // Evict aggressively (half configured limit, or free 25% of current usage when unlimited) and retry once
+        let fallbackBudget = Math.floor(maxBytes / 2);
+        if (isUnlimited) {
+          const entries = await listEntriesByLru(db);
+          const currentTotal = entries.reduce((sum, item) => sum + item.sizeBytes, 0);
+          fallbackBudget = Math.max(sizeBytes, Math.floor(currentTotal * 0.75) - sizeBytes);
+        }
+        await evictEntriesToBudget(db, fallbackBudget, trackId, sizeBytes);
         if (writeEpoch !== cacheEpoch) return false;
         const ok = await attemptWrite();
         if (ok) {
