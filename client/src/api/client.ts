@@ -274,8 +274,16 @@ export const api = {
     });
   },
 
-  startSync(): Promise<SyncStatus> {
+  startSync(signal?: AbortSignal): Promise<SyncStatus> {
     return request<SyncStatus>('/api/drive/sync', {
+      method: 'POST',
+      body: {},
+      signal,
+    });
+  },
+
+  cancelSync(): Promise<SyncStatus> {
+    return request<SyncStatus>('/api/drive/sync/cancel', {
       method: 'POST',
       body: {},
     });

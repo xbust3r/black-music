@@ -13,6 +13,7 @@ import {
   RefreshCw,
   ShieldCheck,
   Sparkles,
+  Square,
 } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 import { AccountSecuritySection } from '../components/Settings/AccountSecuritySection';
@@ -42,6 +43,8 @@ export const SettingsPage: React.FC = () => {
     refreshAuth,
     refreshAll,
     startSync,
+    cancelSync,
+    cancellingSync,
     showToast,
   } = useLibrary();
 
@@ -561,19 +564,35 @@ export const SettingsPage: React.FC = () => {
                 <span>{authStatus.selectedFolder ? 'Cambiar carpeta' : 'Elegir carpeta'}</span>
               </button>
 
-              <button
-                type="button"
-                disabled={!authStatus.authenticated || !authStatus.selectedFolder || isSyncing}
-                onClick={() => void startSync()}
-                className="flex items-center gap-2 rounded-xl bg-[#0066FF] px-4 py-2 text-xs font-semibold text-white shadow-glow transition hover:bg-[#2B82FF] disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                {isSyncing ? (
-                  <Loader2 size={14} className="animate-spin" />
-                ) : (
+              {isSyncing ? (
+                <button
+                  type="button"
+                  disabled={cancellingSync}
+                  onClick={() => void cancelSync()}
+                  className="flex items-center gap-2 rounded-xl border border-rose-500/40 bg-rose-500/15 px-4 py-2 text-xs font-semibold text-rose-200 transition hover:bg-rose-500/25 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {cancellingSync ? (
+                    <Loader2 size={14} className="animate-spin" />
+                  ) : (
+                    <Square size={12} className="fill-current" />
+                  )}
+                  <span>{cancellingSync ? 'Deteniendo...' : 'Detener sincronización'}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={!authStatus.authenticated || !authStatus.selectedFolder}
+                  onClick={() => void startSync()}
+                  className="flex items-center gap-2 rounded-xl bg-[#0066FF] px-4 py-2 text-xs font-semibold text-white shadow-glow transition hover:bg-[#2B82FF] disabled:cursor-not-allowed disabled:opacity-40"
+                >
                   <RefreshCw size={14} />
-                )}
-                <span>{isSyncing ? 'Sincronizando...' : 'Sincronizar Biblioteca'}</span>
-              </button>
+                  <span>
+                    {syncStatus.status === 'cancelled'
+                      ? 'Volver a sincronizar'
+                      : 'Sincronizar Biblioteca'}
+                  </span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -585,6 +604,13 @@ export const SettingsPage: React.FC = () => {
                   <>
                     <Loader2 size={14} className="animate-spin text-[#0066FF]" />
                     <span>Escaneando subcarpetas en Google Drive...</span>
+                  </>
+                ) : syncStatus.status === 'cancelled' ? (
+                  <>
+                    <AlertCircle size={14} className="text-amber-400" />
+                    <span className="text-amber-300">
+                      Sincronización detenida — se conservaron las pistas ya indexadas.
+                    </span>
                   </>
                 ) : syncStatus.status === 'error' ? (
                   <>

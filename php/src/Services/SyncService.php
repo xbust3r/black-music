@@ -12,6 +12,7 @@ final class SyncService
 {
     public const MAX_SYNC_DEPTH = 10;
     private const STALE_SYNC_SECONDS = 300; // 5 minutes
+    private const CANCEL_FLAG_KEY = 'sync_cancel_requested';
     public const MAX_COVER_SIZE_BYTES = 5242880; // 5 MiB
 
     private const ALLOWED_COVER_IMAGE_MIMES = [
@@ -244,6 +245,38 @@ final class SyncService
     }
 
     /**
+     * Signals an active Drive sync to stop cleanly between batches and marks status as cancelled
+     * so the user can restart synchronization immediately without waiting for stale locks.
+     *
+     * @return array<string, mixed>
+     */
+    public function requestCancel(): array
+    {
+        $this->settings->set(self::CANCEL_FLAG_KEY, '1');
+        $current = $this->getStatus();
+
+        if (($current['status'] ?? '') === 'syncing') {
+            $finishedAt = gmdate('Y-m-d\TH:i:s\Z');
+            $updated = array_merge($current, [
+                'status' => 'cancelled',
+                'finishedAt' => $finishedAt,
+                'error' => null,
+                'heartbeatAt' => time(),
+            ]);
+            $this->persistProgress($updated);
+            unset($updated['heartbeatAt']);
+            return $updated;
+        }
+
+        return $current;
+    }
+
+    private function isCancelRequested(): bool
+    {
+        return $this->settings->get(self::CANCEL_FLAG_KEY) === '1';
+    }
+
+    /**
      * Runs synchronous shared-hosting-safe BFS Drive folder sync with incremental SQLite progress
      * and zero-extra-call folder cover art detection & inheritance.
      *
@@ -301,6 +334,7 @@ final class SyncService
         ?callable $listBatchFn = null
     ): array {
         $startedAt = gmdate('Y-m-d\TH:i:s\Z');
+        $this->settings->set(self::CANCEL_FLAG_KEY, '0');
         $progress = [
             'status' => 'syncing',
             'folderId' => $folderId,
@@ -362,6 +396,18 @@ final class SyncService
             $batchLimit = $listBatchFn !== null ? DriveService::MAX_BATCH_FOLDER_IDS : 1;
 
             while ($queue !== []) {
+                if ($this->isCancelRequested()) {
+                    $finishedAt = gmdate('Y-m-d\TH:i:s\Z');
+                    $this->settings->set(self::CANCEL_FLAG_KEY, '0');
+                    $progress['status'] = 'cancelled';
+                    $progress['finishedAt'] = $finishedAt;
+                    $progress['error'] = null;
+                    $progress['heartbeatAt'] = time();
+                    $this->persistProgress($progress);
+                    unset($progress['heartbeatAt']);
+                    return $progress;
+                }
+
                 /** @var list<array{folderId: string, folderPath: string, depth: int, inheritedCoverId: ?string}> $batch */
                 $batch = [];
                 /** @var array<string, true> $batchIdSet */
@@ -541,6 +587,19 @@ final class SyncService
 
                 $progress['heartbeatAt'] = time();
                 $this->persistProgress($progress);
+            }
+
+            // If cancellation was requested during the last batch, skip soft-removal so existing tracks stay intact
+            if ($this->isCancelRequested()) {
+                $finishedAt = gmdate('Y-m-d\TH:i:s\Z');
+                $this->settings->set(self::CANCEL_FLAG_KEY, '0');
+                $progress['status'] = 'cancelled';
+                $progress['finishedAt'] = $finishedAt;
+                $progress['error'] = null;
+                $progress['heartbeatAt'] = time();
+                $this->persistProgress($progress);
+                unset($progress['heartbeatAt']);
+                return $progress;
             }
 
             // Soft-remove tracks no longer present in the synced folder tree in a single transaction

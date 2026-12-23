@@ -50,7 +50,7 @@ export interface DriveFoldersResponse {
 }
 
 export interface SyncStatus {
-  status: 'idle' | 'syncing' | 'completed' | 'error';
+  status: 'idle' | 'syncing' | 'completed' | 'error' | 'cancelled';
   folderId: string | null;
   folderName: string | null;
   startedAt: string | null;

@@ -76,6 +76,8 @@ interface LibraryContextValue {
   refreshPlaylists: () => Promise<void>;
   refreshHistory: () => Promise<void>;
   startSync: () => Promise<void>;
+  cancelSync: () => Promise<void>;
+  cancellingSync: boolean;
   toggleFavorite: (trackId: string, nextValue?: boolean) => Promise<Track | null>;
   recordTrackPlay: (trackId: string, durationMs?: number) => Promise<void>;
   createPlaylist: (payload: { name: string; description?: string; coverColor?: string }) => Promise<Playlist>;
@@ -139,6 +141,8 @@ export const LibraryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const toastCounterRef = useRef<number>(1);
   const prevSyncStateRef = useRef<SyncStatus['status']>('idle');
   const syncRequestInFlightRef = useRef<boolean>(false);
+  const syncAbortControllerRef = useRef<AbortController | null>(null);
+  const [cancellingSync, setCancellingSync] = useState<boolean>(false);
 
   const showToast = useCallback((text: string, type: 'info' | 'success' | 'error' = 'info') => {
     const id = toastCounterRef.current++;
@@ -290,6 +294,9 @@ export const LibraryProvider: React.FC<{ children: React.ReactNode }> = ({ child
               'success'
             );
             await Promise.all([refreshTracks(), refreshPlaylists(), refreshHistory()]);
+          } else if (next.status === 'cancelled') {
+            showToast('Sincronización detenida. Se conservaron las pistas ya indexadas.', 'info');
+            await Promise.all([refreshTracks(), refreshPlaylists(), refreshHistory()]);
           } else if (next.status === 'error') {
             showToast(next.error ?? 'Error al sincronizar con Google Drive.', 'error');
           }
@@ -313,6 +320,8 @@ export const LibraryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
 
     syncRequestInFlightRef.current = true;
+    const controller = new AbortController();
+    syncAbortControllerRef.current = controller;
     prevSyncStateRef.current = 'syncing';
     setSyncStatus((prev) => ({
       ...prev,
@@ -321,7 +330,10 @@ export const LibraryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }));
 
     try {
-      const next = await api.startSync();
+      const next = await api.startSync(controller.signal);
+      if (syncAbortControllerRef.current === controller) {
+        syncAbortControllerRef.current = null;
+      }
       syncRequestInFlightRef.current = false;
       setSyncStatus(next);
       prevSyncStateRef.current = next.status;
@@ -333,13 +345,25 @@ export const LibraryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           `Sincronización completada: ${next.filesFound} pistas encontradas (${next.tracksAdded} nuevas).`,
           'success'
         );
+      } else if (next.status === 'cancelled') {
+        await Promise.all([refreshTracks(), refreshPlaylists(), refreshHistory()]);
+        showToast('Sincronización detenida. Puedes volver a activarla cuando quieras.', 'info');
       } else if (next.status === 'error') {
         showToast(next.error ?? 'Error al sincronizar con Google Drive.', 'error');
       } else {
         showToast('Sincronizando tu carpeta de Google Drive...', 'info');
       }
     } catch (err) {
+      if (syncAbortControllerRef.current === controller) {
+        syncAbortControllerRef.current = null;
+      }
       syncRequestInFlightRef.current = false;
+
+      // User explicitly clicked "Detener": cancelSync() already updated state & toast
+      if (err instanceof Error && err.name === 'AbortError') {
+        return;
+      }
+
       const isGatewayTimeout =
         err instanceof ApiError && (err.status === 524 || err.status === 504);
       const message =
@@ -365,6 +389,10 @@ export const LibraryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           );
           return;
         }
+        if (latest.status === 'cancelled') {
+          await Promise.all([refreshTracks(), refreshPlaylists(), refreshHistory()]);
+          return;
+        }
       } catch {
         setSyncStatus((prev) => ({
           ...prev,
@@ -376,6 +404,30 @@ export const LibraryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       showToast(message, 'error');
     }
   }, [demoMode, refreshTracks, refreshPlaylists, refreshHistory, showToast]);
+
+  const cancelSync = useCallback(async () => {
+    if (demoMode || cancellingSync) return;
+    setCancellingSync(true);
+    try {
+      // Abort the in-flight browser sync request immediately AND tell PHP to stop cleanly between batches
+      if (syncAbortControllerRef.current) {
+        syncAbortControllerRef.current.abort();
+        syncAbortControllerRef.current = null;
+      }
+      syncRequestInFlightRef.current = false;
+
+      const updated = await api.cancelSync();
+      setSyncStatus(updated);
+      prevSyncStateRef.current = updated.status;
+      await Promise.all([refreshTracks(), refreshPlaylists(), refreshHistory()]);
+      showToast('Sincronización detenida. Puedes volver a iniciarla cuando quieras.', 'info');
+    } catch (err) {
+      const msg = err instanceof ApiError ? err.message : 'No se pudo detener la sincronización.';
+      showToast(msg, 'error');
+    } finally {
+      setCancellingSync(false);
+    }
+  }, [demoMode, cancellingSync, refreshTracks, refreshPlaylists, refreshHistory, showToast]);
 
   const toggleFavorite = useCallback(
     async (trackId: string, nextValue?: boolean): Promise<Track | null> => {
@@ -722,6 +774,8 @@ export const LibraryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       refreshPlaylists,
       refreshHistory,
       startSync,
+      cancelSync,
+      cancellingSync,
       toggleFavorite,
       recordTrackPlay,
       createPlaylist,
@@ -753,6 +807,8 @@ export const LibraryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       refreshPlaylists,
       refreshHistory,
       startSync,
+      cancelSync,
+      cancellingSync,
       toggleFavorite,
       recordTrackPlay,
       createPlaylist,

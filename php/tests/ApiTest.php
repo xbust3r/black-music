@@ -30,6 +30,7 @@ final class ApiTest extends TestCase
         $this->testArtworkExtractorFormatsAndSecurity();
         $this->testSyncFolderCoverDetectionInheritanceAndArtworkEndpoints();
         $this->testBatchedSyncAndDriveBatchValidation();
+        $this->testSyncCancelAndRestart();
     }
 
     private function testHealthAndFailClosedAuthGate(): void
@@ -1172,6 +1173,89 @@ final class ApiTest extends TestCase
         $t15 = $app->library->getTrackById('trackAudioId0015');
         $this->assertTrue($t15 !== null && $t15['artworkUrl'] === '/api/artwork/coverImageId0015', 'Batched sync preserves per-folder cover art');
         $this->assertSame('Album 15', $t15['folderPath'], 'Batched sync preserves folderPath');
+    }
+
+    private function testSyncCancelAndRestart(): void
+    {
+        $this->resetSession();
+        $app = $this->createTestApp();
+        $csrf = $this->setupAndGetCsrf($app);
+
+        // Cancel endpoint requires CSRF
+        $noCsrf = $app->handleApi(Request::create(
+            'POST',
+            '/api/drive/sync/cancel',
+            [],
+            ['Content-Type' => 'application/json'],
+            '{}'
+        ));
+        $this->assertSame(403, $noCsrf->statusCode);
+
+        // Seed an existing track to ensure cancellation skips soft-removal
+        $now = gmdate('Y-m-d\TH:i:s\Z');
+        $app->pdo()->prepare(
+            'INSERT INTO tracks (
+                id, name, title, artist, album, mime_type, size_bytes,
+                folder_id, folder_path, is_available, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)'
+        )->execute(['existingKeepTrack01', 'keep.mp3', 'Keep', 'Artist', 'Album', 'audio/mpeg', 2000000, 'f1', '', $now, $now]);
+
+        // Cancel mid-sync right after the root folder is read (before subfolder batch executes)
+        $subCalled = false;
+        $cancelRes = $app->sync->syncTree(
+            function (string $folderId, ?string $pageToken) use ($app, $csrf, &$subCalled): array {
+                if ($folderId === 'rootFolderCancel01') {
+                    // Simulate user clicking "Detener" via POST /api/drive/sync/cancel mid-sync
+                    $httpRes = $app->handleApi(Request::create(
+                        'POST',
+                        '/api/drive/sync/cancel',
+                        [],
+                        ['Content-Type' => 'application/json', 'X-CSRF-Token' => $csrf],
+                        '{}'
+                    ));
+                    $this->assertSame(200, $httpRes->statusCode);
+                    return [
+                        'files' => [
+                            [
+                                'id' => 'subFolderNeverScanned1',
+                                'name' => 'Album X',
+                                'mimeType' => DriveService::FOLDER_MIME_TYPE,
+                            ],
+                        ],
+                        'nextPageToken' => null,
+                    ];
+                }
+                $subCalled = true;
+                return ['files' => [], 'nextPageToken' => null];
+            },
+            'rootFolderCancel01',
+            'Music'
+        );
+
+        $this->assertSame('cancelled', $cancelRes['status'], 'Sync transitions cleanly to cancelled');
+        $this->assertFalse($subCalled, 'Remaining folders are not scanned after cancel');
+        $this->assertTrue(
+            $app->library->getTrackById('existingKeepTrack01') !== null,
+            'Existing indexed tracks are preserved when sync is cancelled'
+        );
+
+        // Restarting sync after cancel clears cancel flag and completes normally
+        $restartRes = $app->sync->syncTree(
+            static fn (string $folderId, ?string $pageToken): array => [
+                'files' => [
+                    [
+                        'id' => 'existingKeepTrack01',
+                        'name' => 'keep.mp3',
+                        'mimeType' => 'audio/mpeg',
+                        'size' => '2000000',
+                    ],
+                ],
+                'nextPageToken' => null,
+            ],
+            'rootFolderCancel01',
+            'Music'
+        );
+        $this->assertSame('completed', $restartRes['status'], 'Sync restarts and completes cleanly after cancel');
     }
 
     /**

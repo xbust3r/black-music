@@ -198,6 +198,7 @@ final class App
         $this->router->add('GET', '#^/api/drive/folders$#', fn (Request $r, array $p) => $drive->folders($r));
         $this->router->add('POST', '#^/api/drive/folder$#', fn (Request $r, array $p) => $drive->selectFolder($r));
         $this->router->add('POST', '#^/api/drive/sync$#', fn (Request $r, array $p) => $drive->sync($r));
+        $this->router->add('POST', '#^/api/drive/sync/cancel$#', fn (Request $r, array $p) => $drive->cancelSync($r));
         $this->router->add('GET', '#^/api/drive/sync/status$#', fn (Request $r, array $p) => $drive->syncStatus($r));
 
         // Tracks, Artwork & Library Stats

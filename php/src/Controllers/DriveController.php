@@ -76,4 +76,10 @@ final class DriveController
     {
         return Response::json($this->sync->getStatus());
     }
+
+    public function cancelSync(Request $request): Response
+    {
+        $this->ownerAuth->releaseSessionLock();
+        return Response::json($this->sync->requestCancel());
+    }
 }
