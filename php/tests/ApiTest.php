@@ -29,6 +29,7 @@ final class ApiTest extends TestCase
         $this->testSyncIncrementalDiffSkip();
         $this->testArtworkExtractorFormatsAndSecurity();
         $this->testSyncFolderCoverDetectionInheritanceAndArtworkEndpoints();
+        $this->testBatchedSyncAndDriveBatchValidation();
     }
 
     private function testHealthAndFailClosedAuthGate(): void
@@ -1072,6 +1073,105 @@ final class ApiTest extends TestCase
         $negRes = $app->handleApi(Request::create('GET', '/api/tracks/noCoverTrack00001/artwork'));
         $this->assertSame(404, $negRes->statusCode);
         $this->assertSame('ARTWORK_NOT_FOUND', json_decode($negRes->body, true)['error']['code']);
+    }
+
+    private function testBatchedSyncAndDriveBatchValidation(): void
+    {
+        $this->resetSession();
+        $app = $this->createTestApp();
+
+        // Validate DriveService::listFoldersChildrenBatch input guards
+        $tooMany = [];
+        for ($i = 0; $i < 26; $i++) {
+            $tooMany[] = sprintf('folderBatchId%04d', $i);
+        }
+        $batchRejected = false;
+        try {
+            $app->drive->listFoldersChildrenBatch($tooMany);
+        } catch (\BlackMusic\Http\HttpException $e) {
+            $batchRejected = ($e->statusCode === 400 && $e->errorCode === 'INVALID_FOLDER_BATCH');
+        }
+        $this->assertTrue($batchRejected, 'Batch > 25 folders is rejected with 400 INVALID_FOLDER_BATCH');
+
+        $invalidIdRejected = false;
+        try {
+            $app->drive->listFoldersChildrenBatch(['folderValid00001', "bad'id"]);
+        } catch (\BlackMusic\Http\HttpException $e) {
+            $invalidIdRejected = ($e->statusCode === 400 && $e->errorCode === 'INVALID_FOLDER_ID');
+        }
+        $this->assertTrue($invalidIdRejected, 'Invalid folder ID inside batch is rejected with 400');
+
+        // Build 30 album folders under 'root' to verify 30 folders execute in just 2 batch calls (25 + 5)
+        $rootChildren = [];
+        $childrenByFolder = [];
+        for ($i = 1; $i <= 30; $i++) {
+            $fid = sprintf('albumFolderId%04d', $i);
+            $cid = sprintf('coverImageId%04d', $i);
+            $tid = sprintf('trackAudioId%04d', $i);
+            $rootChildren[] = [
+                'id' => $fid,
+                'name' => sprintf('Album %02d', $i),
+                'mimeType' => DriveService::FOLDER_MIME_TYPE,
+                'parents' => ['actualRootDriveId01'],
+            ];
+            $childrenByFolder[$fid] = [
+                [
+                    'id' => $cid,
+                    'name' => 'cover.jpg',
+                    'mimeType' => 'image/jpeg',
+                    'size' => '50000',
+                    'parents' => [$fid],
+                ],
+                [
+                    'id' => $tid,
+                    'name' => sprintf('01 - Artist %02d - Song %02d.mp3', $i, $i),
+                    'mimeType' => 'audio/mpeg',
+                    'size' => '3200000',
+                    'md5Checksum' => md5('t' . $i),
+                    'modifiedTime' => '2026-12-23T00:00:00Z',
+                    'parents' => [$fid],
+                ],
+            ];
+        }
+
+        $singleCalls = 0;
+        $batchCalls = 0;
+        $batchSizes = [];
+
+        $result = $app->sync->syncTree(
+            function (string $folderId, ?string $pageToken) use (&$singleCalls, $rootChildren, $childrenByFolder): array {
+                $singleCalls++;
+                if ($folderId === 'root') {
+                    return ['files' => $rootChildren, 'nextPageToken' => null];
+                }
+                return ['files' => $childrenByFolder[$folderId] ?? [], 'nextPageToken' => null];
+            },
+            'root',
+            'My Drive',
+            function (array $folderIds, ?string $pageToken) use (&$batchCalls, &$batchSizes, $childrenByFolder): array {
+                $batchCalls++;
+                $batchSizes[] = count($folderIds);
+                $combined = [];
+                foreach ($folderIds as $fid) {
+                    foreach ($childrenByFolder[$fid] ?? [] as $item) {
+                        $combined[] = $item;
+                    }
+                }
+                return ['files' => $combined, 'nextPageToken' => null];
+            }
+        );
+
+        $this->assertSame('completed', $result['status']);
+        $this->assertSame(31, $result['foldersScanned'], '1 root + 30 album folders scanned');
+        $this->assertSame(30, $result['filesFound'], 'All 30 tracks indexed');
+        $this->assertSame(30, $result['tracksAdded'], 'All 30 tracks added');
+        $this->assertSame(1, $singleCalls, 'Only virtual root executes as a single-folder call');
+        $this->assertSame(2, $batchCalls, '30 subfolders execute in just 2 batch calls (25 + 5)');
+        $this->assertSame([25, 5], $batchSizes, 'Batch sizes are 25 and 5');
+
+        $t15 = $app->library->getTrackById('trackAudioId0015');
+        $this->assertTrue($t15 !== null && $t15['artworkUrl'] === '/api/artwork/coverImageId0015', 'Batched sync preserves per-folder cover art');
+        $this->assertSame('Album 15', $t15['folderPath'], 'Batched sync preserves folderPath');
     }
 
     /**

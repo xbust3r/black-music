@@ -340,6 +340,8 @@ export const LibraryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
     } catch (err) {
       syncRequestInFlightRef.current = false;
+      const isGatewayTimeout =
+        err instanceof ApiError && (err.status === 524 || err.status === 504);
       const message =
         err instanceof ApiError
           ? err.message
@@ -348,6 +350,21 @@ export const LibraryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         const latest = await api.getSyncStatus();
         setSyncStatus(latest);
         prevSyncStateRef.current = latest.status;
+        if (isGatewayTimeout && latest.status === 'syncing') {
+          showToast(
+            'La biblioteca es grande: la sincronización continúa en el servidor...',
+            'info'
+          );
+          return;
+        }
+        if (latest.status === 'completed') {
+          await Promise.all([refreshTracks(), refreshPlaylists(), refreshHistory()]);
+          showToast(
+            `Sincronización completada: ${latest.filesFound} pistas encontradas (${latest.tracksAdded} nuevas).`,
+            'success'
+          );
+          return;
+        }
       } catch {
         setSyncStatus((prev) => ({
           ...prev,

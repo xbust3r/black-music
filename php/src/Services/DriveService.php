@@ -39,6 +39,10 @@ final class DriveService
         '.webm' => 'audio/webm',
     ];
 
+    public const MAX_BATCH_FOLDER_IDS = 25;
+
+    private ?\CurlHandle $jsonCurl = null;
+
     public function __construct(
         private readonly OAuthService $oauth,
         private readonly Config $config,
@@ -140,6 +144,63 @@ final class DriveService
 
         return [
             'folders' => $folders,
+            'nextPageToken' => is_string($data['nextPageToken'] ?? null) ? $data['nextPageToken'] : null,
+        ];
+    }
+
+    /**
+     * Lists children across up to 25 Google Drive folders in a single batched `or` query
+     * (10x–25x fewer HTTP calls for Artist/Album folder trees).
+     *
+     * @param list<string> $folderIds
+     * @return array{files: list<array<string, mixed>>, nextPageToken: ?string}
+     */
+    public function listFoldersChildrenBatch(array $folderIds, ?string $pageToken = null): array
+    {
+        if ($folderIds === []) {
+            return ['files' => [], 'nextPageToken' => null];
+        }
+        if (count($folderIds) === 1) {
+            return $this->listFolderChildren($folderIds[0], $pageToken);
+        }
+        if (count($folderIds) > self::MAX_BATCH_FOLDER_IDS) {
+            throw new HttpException(400, 'INVALID_FOLDER_BATCH', 'Too many folder IDs in batch');
+        }
+
+        $clauses = [];
+        foreach ($folderIds as $folderId) {
+            if (!self::isValidFolderId($folderId)) {
+                throw new HttpException(400, 'INVALID_FOLDER_ID', 'Invalid Google Drive folder ID');
+            }
+            $clauses[] = "'" . self::escapeDriveQueryValue($folderId) . "' in parents";
+        }
+
+        $params = [
+            'q' => '(' . implode(' or ', $clauses) . ') and trashed = false',
+            'fields' => 'nextPageToken,files(id,name,mimeType,size,modifiedTime,md5Checksum,parents)',
+            'pageSize' => '1000',
+            'supportsAllDrives' => 'true',
+            'includeItemsFromAllDrives' => 'true',
+        ];
+
+        if ($pageToken !== null && $pageToken !== '') {
+            $params['pageToken'] = $pageToken;
+        }
+
+        $url = self::GOOGLE_DRIVE_FILES_ENDPOINT . '?' . http_build_query($params, '', '&', PHP_QUERY_RFC3986);
+        $data = $this->fetchDriveJson($url);
+
+        $files = [];
+        if (isset($data['files']) && is_array($data['files'])) {
+            foreach ($data['files'] as $entry) {
+                if (is_array($entry)) {
+                    $files[] = $entry;
+                }
+            }
+        }
+
+        return [
+            'files' => $files,
             'nextPageToken' => is_string($data['nextPageToken'] ?? null) ? $data['nextPageToken'] : null,
         ];
     }
@@ -468,25 +529,38 @@ final class DriveService
     }
 
     /**
+     * Reuses a persistent HTTP/2 keep-alive cURL handle with gzip compression
+     * to avoid repeated TCP+TLS handshakes during multi-folder Drive syncs.
+     *
      * @return array{status: int, body: string}
      */
     private function curlGetJson(string $url, string $accessToken): array
     {
-        $ch = curl_init($url);
-        if ($ch === false) {
-            throw new HttpException(502, 'DRIVE_API_ERROR', 'Failed to initialize HTTPS client');
+        if ($this->jsonCurl === null) {
+            $ch = curl_init();
+            if ($ch === false) {
+                throw new HttpException(502, 'DRIVE_API_ERROR', 'Failed to initialize HTTPS client');
+            }
+            $this->jsonCurl = $ch;
         }
 
+        $ch = $this->jsonCurl;
         $curlOpts = [
+            CURLOPT_URL => $url,
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_HTTPGET => true,
             CURLOPT_HTTPHEADER => ['Authorization: Bearer ' . $accessToken],
+            CURLOPT_ENCODING => '',
             CURLOPT_SSL_VERIFYPEER => true,
             CURLOPT_SSL_VERIFYHOST => 2,
             CURLOPT_FOLLOWLOCATION => false,
             CURLOPT_CONNECTTIMEOUT => 10,
             CURLOPT_TIMEOUT => 25,
+            CURLOPT_TCP_KEEPALIVE => 1,
         ];
+        if (defined('CURL_HTTP_VERSION_2_0')) {
+            $curlOpts[CURLOPT_HTTP_VERSION] = CURL_HTTP_VERSION_2_0;
+        }
         if (defined('CURLOPT_PROTOCOLS_STR')) {
             $curlOpts[CURLOPT_PROTOCOLS_STR] = 'https';
         } else {
@@ -497,9 +571,10 @@ final class DriveService
         $body = curl_exec($ch);
         $status = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
         $errno = curl_errno($ch);
-        unset($ch);
 
         if ($errno !== 0 || !is_string($body)) {
+            // Reset handle on transport failure so subsequent retries open a clean connection
+            $this->jsonCurl = null;
             Response::logError('Google Drive HTTPS request failed', ['curlErrno' => $errno], $this->config->errorLogPath);
             throw new HttpException(502, 'DRIVE_API_ERROR', 'Failed to communicate with Google Drive API');
         }
