@@ -1,14 +1,33 @@
 import React, { useDeferredValue, useMemo, useState } from 'react';
 import { useOutletContext } from 'react-router-dom';
-import { ArrowDown, ArrowUp, Disc3, Play, Shuffle, User, X } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowUp, Disc3, Play, Shuffle, User, X } from 'lucide-react';
 import type { AppShellOutletContext } from '../components/Layout/AppShell';
 import { TrackTable } from '../components/Library/TrackTable';
+import { TrackArtwork } from '../components/Player/TrackArtwork';
 import { useLibrary } from '../context/LibraryContext';
 import { usePlayer } from '../context/PlayerContext';
-import type { SortOrder, TrackSortField } from '../types/api';
+import type { SortOrder, Track, TrackSortField } from '../types/api';
 import { formatTotalDuration } from '../utils/format';
 
 type FilterMode = 'all' | 'artist' | 'album';
+
+interface ArtistSummary {
+  name: string;
+  trackCount: number;
+  albumCount: number;
+  totalDurationMs: number;
+  coverTrack: Track;
+  tracks: Track[];
+}
+
+interface AlbumSummary {
+  name: string;
+  artist: string;
+  trackCount: number;
+  totalDurationMs: number;
+  coverTrack: Track;
+  tracks: Track[];
+}
 
 export const LibraryPage: React.FC = () => {
   const { openNewPlaylistModal } = useOutletContext<AppShellOutletContext>();
@@ -20,36 +39,137 @@ export const LibraryPage: React.FC = () => {
   const [selectedAlbum, setSelectedAlbum] = useState<string | null>(null);
   const [sortField, setSortField] = useState<TrackSortField>('title');
   const [sortOrder, setSortOrder] = useState<SortOrder>('asc');
+  const [catalogOrder, setCatalogOrder] = useState<SortOrder>('asc');
   const deferredSearchQuery = useDeferredValue(searchQuery);
 
-  const artists = useMemo(() => {
-    const counts = new Map<string, number>();
+  const artists = useMemo<ArtistSummary[]>(() => {
+    const groups = new Map<
+      string,
+      { tracks: Track[]; albums: Set<string>; totalDurationMs: number; coverTrack: Track }
+    >();
+
     for (const track of tracks) {
       const key = track.artist || 'Artista desconocido';
-      counts.set(key, (counts.get(key) ?? 0) + 1);
-    }
-    return Array.from(counts.entries())
-      .map(([name, count]) => ({ name, count }))
-      .sort((a, b) => a.name.localeCompare(b.name, 'es'));
-  }, [tracks]);
-
-  const albums = useMemo(() => {
-    const counts = new Map<string, { artist: string; count: number }>();
-    for (const track of tracks) {
-      const key = track.album || 'Sin álbum';
-      const existing = counts.get(key);
+      const albumName = track.album || 'Sin álbum';
+      const existing = groups.get(key);
       if (existing) {
-        existing.count += 1;
+        existing.tracks.push(track);
+        existing.albums.add(albumName);
+        existing.totalDurationMs += track.durationMs ?? 0;
+        if (!existing.coverTrack.artworkUrl && track.artworkUrl) {
+          existing.coverTrack = track;
+        }
       } else {
-        counts.set(key, { artist: track.artist, count: 1 });
+        groups.set(key, {
+          tracks: [track],
+          albums: new Set([albumName]),
+          totalDurationMs: track.durationMs ?? 0,
+          coverTrack: track,
+        });
       }
     }
-    return Array.from(counts.entries())
-      .map(([name, info]) => ({ name, artist: info.artist, count: info.count }))
-      .sort((a, b) => a.name.localeCompare(b.name, 'es'));
-  }, [tracks]);
+
+    const q = deferredSearchQuery.trim().toLowerCase();
+    const dir = catalogOrder === 'asc' ? 1 : -1;
+
+    return Array.from(groups.entries())
+      .map(([name, info]) => ({
+        name,
+        trackCount: info.tracks.length,
+        albumCount: info.albums.size,
+        totalDurationMs: info.totalDurationMs,
+        coverTrack: info.coverTrack,
+        tracks: info.tracks,
+      }))
+      .filter((artist) => !q || artist.name.toLowerCase().includes(q))
+      .sort((a, b) => a.name.localeCompare(b.name, 'es') * dir);
+  }, [tracks, deferredSearchQuery, catalogOrder]);
+
+  const albums = useMemo<AlbumSummary[]>(() => {
+    const groups = new Map<
+      string,
+      { artist: string; tracks: Track[]; totalDurationMs: number; coverTrack: Track }
+    >();
+
+    for (const track of tracks) {
+      const key = track.album || 'Sin álbum';
+      const existing = groups.get(key);
+      if (existing) {
+        existing.tracks.push(track);
+        existing.totalDurationMs += track.durationMs ?? 0;
+        if (!existing.coverTrack.artworkUrl && track.artworkUrl) {
+          existing.coverTrack = track;
+        }
+      } else {
+        groups.set(key, {
+          artist: track.artist || 'Artista desconocido',
+          tracks: [track],
+          totalDurationMs: track.durationMs ?? 0,
+          coverTrack: track,
+        });
+      }
+    }
+
+    const q = deferredSearchQuery.trim().toLowerCase();
+    const dir = catalogOrder === 'asc' ? 1 : -1;
+
+    return Array.from(groups.entries())
+      .map(([name, info]) => ({
+        name,
+        artist: info.artist,
+        trackCount: info.tracks.length,
+        totalDurationMs: info.totalDurationMs,
+        coverTrack: info.coverTrack,
+        tracks: info.tracks,
+      }))
+      .filter(
+        (album) =>
+          !q ||
+          album.name.toLowerCase().includes(q) ||
+          album.artist.toLowerCase().includes(q)
+      )
+      .sort((a, b) => a.name.localeCompare(b.name, 'es') * dir);
+  }, [tracks, deferredSearchQuery, catalogOrder]);
+
+  const activeArtistSummary = useMemo(() => {
+    if (filterMode !== 'artist' || !selectedArtist) return null;
+    const matching = tracks.filter(
+      (t) => (t.artist || 'Artista desconocido') === selectedArtist
+    );
+    if (matching.length === 0) return null;
+    const albumSet = new Set(matching.map((t) => t.album || 'Sin álbum'));
+    const coverTrack = matching.find((t) => Boolean(t.artworkUrl)) ?? matching[0];
+    return {
+      name: selectedArtist,
+      trackCount: matching.length,
+      albumCount: albumSet.size,
+      totalDurationMs: matching.reduce((acc, t) => acc + (t.durationMs ?? 0), 0),
+      coverTrack,
+      tracks: matching,
+    };
+  }, [filterMode, selectedArtist, tracks]);
+
+  const activeAlbumSummary = useMemo(() => {
+    if (filterMode !== 'album' || !selectedAlbum) return null;
+    const matching = tracks.filter((t) => (t.album || 'Sin álbum') === selectedAlbum);
+    if (matching.length === 0) return null;
+    const coverTrack = matching.find((t) => Boolean(t.artworkUrl)) ?? matching[0];
+    return {
+      name: selectedAlbum,
+      artist: matching[0].artist || 'Artista desconocido',
+      trackCount: matching.length,
+      totalDurationMs: matching.reduce((acc, t) => acc + (t.durationMs ?? 0), 0),
+      coverTrack,
+      tracks: matching,
+    };
+  }, [filterMode, selectedAlbum, tracks]);
+
+  const isArtistCatalogView = filterMode === 'artist' && !activeArtistSummary;
+  const isAlbumCatalogView = filterMode === 'album' && !activeAlbumSummary;
+  const isCatalogView = isArtistCatalogView || isAlbumCatalogView;
 
   const filteredTracks = useMemo(() => {
+    if (isCatalogView) return [];
     const q = deferredSearchQuery.trim().toLowerCase();
     const list = tracks.filter((track) => {
       if (filterMode === 'artist' && selectedArtist) {
@@ -84,7 +204,16 @@ export const LibraryPage: React.FC = () => {
           return a.title.localeCompare(b.title, 'es') * dir;
       }
     });
-  }, [tracks, deferredSearchQuery, filterMode, selectedArtist, selectedAlbum, sortField, sortOrder]);
+  }, [
+    isCatalogView,
+    tracks,
+    deferredSearchQuery,
+    filterMode,
+    selectedArtist,
+    selectedAlbum,
+    sortField,
+    sortOrder,
+  ]);
 
   const totalDurationMs = useMemo(
     () => filteredTracks.reduce((acc, t) => acc + (t.durationMs ?? 0), 0),
@@ -100,6 +229,13 @@ export const LibraryPage: React.FC = () => {
     }
   };
 
+  const handleSelectFilterMode = (mode: FilterMode) => {
+    setFilterMode(mode);
+    // Always return to the catalog root when switching tabs or re-clicking active Artist/Album tab
+    setSelectedArtist(null);
+    setSelectedAlbum(null);
+  };
+
   return (
     <div className="mx-auto max-w-6xl space-y-6 pb-8">
       {/* Header */}
@@ -107,34 +243,46 @@ export const LibraryPage: React.FC = () => {
         <div>
           <h1 className="text-3xl font-bold tracking-tight text-white">Biblioteca</h1>
           <p className="mt-1 text-sm text-zinc-400">
-            {filteredTracks.length} {filteredTracks.length === 1 ? 'canción' : 'canciones'} ·{' '}
-            {formatTotalDuration(totalDurationMs)}
-            {searchQuery.trim() ? ` · Filtrando por "${searchQuery.trim()}"` : ''}
+            {isArtistCatalogView ? (
+              <>
+                {artists.length} {artists.length === 1 ? 'artista' : 'artistas'}
+                {searchQuery.trim() ? ` · Filtrando por "${searchQuery.trim()}"` : ''}
+              </>
+            ) : isAlbumCatalogView ? (
+              <>
+                {albums.length} {albums.length === 1 ? 'álbum' : 'álbumes'}
+                {searchQuery.trim() ? ` · Filtrando por "${searchQuery.trim()}"` : ''}
+              </>
+            ) : (
+              <>
+                {filteredTracks.length} {filteredTracks.length === 1 ? 'canción' : 'canciones'} ·{' '}
+                {formatTotalDuration(totalDurationMs)}
+                {searchQuery.trim() ? ` · Filtrando por "${searchQuery.trim()}"` : ''}
+              </>
+            )}
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          {filteredTracks.length > 0 && (
-            <>
-              <button
-                type="button"
-                onClick={() => playList(filteredTracks, 0)}
-                className="flex items-center gap-2 rounded-full bg-[#0066FF] px-5 py-2.5 text-sm font-semibold text-white shadow-glow transition hover:bg-[#2B82FF]"
-              >
-                <Play size={15} className="fill-current" />
-                <span>Reproducir</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => playList(filteredTracks, 0, { shuffle: true })}
-                className="flex items-center gap-2 rounded-full border border-white/10 bg-[#0D1426] px-4 py-2.5 text-sm font-medium text-zinc-200 transition hover:border-[#0066FF]/50 hover:bg-[#121C36] hover:text-white"
-              >
-                <Shuffle size={15} />
-                <span>Aleatorio</span>
-              </button>
-            </>
-          )}
-        </div>
+        {!isCatalogView && filteredTracks.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => playList(filteredTracks, 0)}
+              className="flex items-center gap-2 rounded-full bg-[#0066FF] px-5 py-2.5 text-sm font-semibold text-white shadow-glow transition hover:bg-[#2B82FF]"
+            >
+              <Play size={15} className="fill-current" />
+              <span>Reproducir</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => playList(filteredTracks, 0, { shuffle: true })}
+              className="flex items-center gap-2 rounded-full border border-white/10 bg-[#0D1426] px-4 py-2.5 text-sm font-medium text-zinc-200 transition hover:border-[#0066FF]/50 hover:bg-[#121C36] hover:text-white"
+            >
+              <Shuffle size={15} />
+              <span>Aleatorio</span>
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Filter chips & Sort bar */}
@@ -152,11 +300,7 @@ export const LibraryPage: React.FC = () => {
               <button
                 key={chip.id}
                 type="button"
-                onClick={() => {
-                  setFilterMode(chip.id);
-                  if (chip.id !== 'artist') setSelectedArtist(null);
-                  if (chip.id !== 'album') setSelectedAlbum(null);
-                }}
+                onClick={() => handleSelectFilterMode(chip.id)}
                 className={`rounded-full px-4 py-1.5 text-xs font-semibold transition ${
                   active
                     ? 'bg-[#0066FF] text-white shadow-glow'
@@ -180,131 +324,323 @@ export const LibraryPage: React.FC = () => {
           )}
         </div>
 
-        <div className="flex items-center gap-2">
-          <label htmlFor="library-sort" className="text-xs text-[#9CA3AF]">
-            Ordenar por:
-          </label>
-          <select
-            id="library-sort"
-            value={sortField}
-            onChange={(e) => handleSortChange(e.target.value as TrackSortField)}
-            className="rounded-xl border border-white/10 bg-[#0D1426] px-3 py-1.5 text-xs font-medium text-zinc-200 outline-none focus:border-[#0066FF]"
-          >
-            <option value="title">Título</option>
-            <option value="artist">Artista</option>
-            <option value="album">Álbum</option>
-            <option value="playCount">Más escuchadas</option>
-            <option value="recent">Recientes</option>
-          </select>
-          <button
-            type="button"
-            onClick={() => setSortOrder((prev) => (prev === 'asc' ? 'desc' : 'asc'))}
-            className="flex items-center gap-1 rounded-xl border border-white/10 bg-[#0D1426] px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-[#0066FF]/50 hover:bg-[#121C36] hover:text-white"
-            title={sortOrder === 'asc' ? 'Orden ascendente (cambiar a descendente)' : 'Orden descendente (cambiar a ascendente)'}
-            aria-label={sortOrder === 'asc' ? 'Cambiar a orden descendente' : 'Cambiar a orden ascendente'}
-          >
-            {sortOrder === 'asc' ? (
-              <>
-                <ArrowUp size={13} className="text-[#2B82FF]" />
-                <span>Asc</span>
-              </>
-            ) : (
-              <>
-                <ArrowDown size={13} className="text-[#2B82FF]" />
-                <span>Desc</span>
-              </>
-            )}
-          </button>
-        </div>
+        {isCatalogView ? (
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-[#9CA3AF]">Orden:</span>
+            <button
+              type="button"
+              onClick={() => setCatalogOrder((prev) => (prev === 'asc' ? 'desc' : 'asc'))}
+              className="flex items-center gap-1 rounded-xl border border-white/10 bg-[#0D1426] px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-[#0066FF]/50 hover:bg-[#121C36] hover:text-white"
+              title={
+                catalogOrder === 'asc'
+                  ? 'Orden A-Z (cambiar a Z-A)'
+                  : 'Orden Z-A (cambiar a A-Z)'
+              }
+            >
+              {catalogOrder === 'asc' ? (
+                <>
+                  <ArrowUp size={13} className="text-[#2B82FF]" />
+                  <span>A–Z</span>
+                </>
+              ) : (
+                <>
+                  <ArrowDown size={13} className="text-[#2B82FF]" />
+                  <span>Z–A</span>
+                </>
+              )}
+            </button>
+          </div>
+        ) : (
+          <div className="flex items-center gap-2">
+            <label htmlFor="library-sort" className="text-xs text-[#9CA3AF]">
+              Ordenar por:
+            </label>
+            <select
+              id="library-sort"
+              value={sortField}
+              onChange={(e) => handleSortChange(e.target.value as TrackSortField)}
+              className="rounded-xl border border-white/10 bg-[#0D1426] px-3 py-1.5 text-xs font-medium text-zinc-200 outline-none focus:border-[#0066FF]"
+            >
+              <option value="title">Título</option>
+              <option value="artist">Artista</option>
+              <option value="album">Álbum</option>
+              <option value="playCount">Más escuchadas</option>
+              <option value="recent">Recientes</option>
+            </select>
+            <button
+              type="button"
+              onClick={() => setSortOrder((prev) => (prev === 'asc' ? 'desc' : 'asc'))}
+              className="flex items-center gap-1 rounded-xl border border-white/10 bg-[#0D1426] px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-[#0066FF]/50 hover:bg-[#121C36] hover:text-white"
+              title={
+                sortOrder === 'asc'
+                  ? 'Orden ascendente (cambiar a descendente)'
+                  : 'Orden descendente (cambiar a ascendente)'
+              }
+              aria-label={
+                sortOrder === 'asc'
+                  ? 'Cambiar a orden descendente'
+                  : 'Cambiar a orden ascendente'
+              }
+            >
+              {sortOrder === 'asc' ? (
+                <>
+                  <ArrowUp size={13} className="text-[#2B82FF]" />
+                  <span>Asc</span>
+                </>
+              ) : (
+                <>
+                  <ArrowDown size={13} className="text-[#2B82FF]" />
+                  <span>Desc</span>
+                </>
+              )}
+            </button>
+          </div>
+        )}
       </div>
 
-      {/* Sub-filter shelf when filtering by Artist or Album */}
-      {filterMode === 'artist' && artists.length > 0 && (
-        <div className="flex flex-wrap gap-2">
+      {/* ARTIST CATALOG GRID (only artists listed, zero songs until clicked) */}
+      {isArtistCatalogView && (
+        <>
+          {artists.length === 0 ? (
+            <div className="flex flex-col items-center justify-center rounded-2xl border border-white/[0.08] bg-[#0D1426]/65 px-6 py-16 text-center">
+              <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-[#0066FF]/15 text-[#2B82FF]">
+                <User size={22} />
+              </div>
+              <p className="text-base font-semibold text-white">
+                {searchQuery.trim()
+                  ? 'No se encontraron artistas'
+                  : 'No hay artistas en tu biblioteca'}
+              </p>
+              <p className="mt-1 max-w-sm text-sm text-[#9CA3AF]">
+                {searchQuery.trim()
+                  ? 'Prueba con otro término o limpia el filtro de búsqueda.'
+                  : 'Sincroniza tu carpeta de Google Drive en Configuración para explorar tus artistas.'}
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+              {artists.map((artist) => (
+                <div
+                  key={artist.name}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => setSelectedArtist(artist.name)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setSelectedArtist(artist.name);
+                    }
+                  }}
+                  className="group relative flex cursor-pointer flex-col items-center rounded-2xl border border-white/[0.08] bg-[#0D1426]/75 p-4 text-center transition hover:border-[#0066FF]/45 hover:bg-[#121C36]"
+                >
+                  <div className="relative mb-3.5 aspect-square w-full max-w-[168px]">
+                    <TrackArtwork
+                      track={artist.coverTrack}
+                      seed={`${artist.name}-${artist.coverTrack.album}`}
+                      size="lg"
+                      className="!h-full !w-full !rounded-full border border-white/10 shadow-lg"
+                    />
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        playList(artist.tracks, 0);
+                      }}
+                      title={`Reproducir ${artist.name}`}
+                      aria-label={`Reproducir ${artist.name}`}
+                      className="absolute bottom-2 right-2 flex h-10 w-10 translate-y-1 items-center justify-center rounded-full bg-[#0066FF] text-white opacity-0 shadow-glow transition hover:scale-105 hover:bg-[#2B82FF] group-hover:translate-y-0 group-hover:opacity-100"
+                    >
+                      <Play size={16} className="ml-0.5 fill-current" />
+                    </button>
+                  </div>
+                  <p className="w-full truncate text-sm font-semibold text-white">
+                    {artist.name}
+                  </p>
+                  <p className="mt-1 text-xs text-[#9CA3AF]">
+                    {artist.albumCount} {artist.albumCount === 1 ? 'álbum' : 'álbumes'} ·{' '}
+                    {artist.trackCount} {artist.trackCount === 1 ? 'canción' : 'canciones'}
+                  </p>
+                </div>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+
+      {/* ALBUM CATALOG GRID (only albums listed, zero songs until clicked) */}
+      {isAlbumCatalogView && (
+        <>
+          {albums.length === 0 ? (
+            <div className="flex flex-col items-center justify-center rounded-2xl border border-white/[0.08] bg-[#0D1426]/65 px-6 py-16 text-center">
+              <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-[#0066FF]/15 text-[#2B82FF]">
+                <Disc3 size={22} />
+              </div>
+              <p className="text-base font-semibold text-white">
+                {searchQuery.trim()
+                  ? 'No se encontraron álbumes'
+                  : 'No hay álbumes en tu biblioteca'}
+              </p>
+              <p className="mt-1 max-w-sm text-sm text-[#9CA3AF]">
+                {searchQuery.trim()
+                  ? 'Prueba con otro término o limpia el filtro de búsqueda.'
+                  : 'Sincroniza tu carpeta de Google Drive en Configuración para explorar tus álbumes.'}
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+              {albums.map((album) => (
+                <div
+                  key={album.name}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => setSelectedAlbum(album.name)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setSelectedAlbum(album.name);
+                    }
+                  }}
+                  className="group relative flex cursor-pointer flex-col rounded-2xl border border-white/[0.08] bg-[#0D1426]/75 p-3.5 transition hover:border-[#0066FF]/45 hover:bg-[#121C36]"
+                >
+                  <div className="relative mb-3 aspect-square w-full">
+                    <TrackArtwork
+                      track={album.coverTrack}
+                      seed={`${album.artist}-${album.name}`}
+                      size="lg"
+                      className="!h-full !w-full !rounded-xl border border-white/10 shadow-lg"
+                    />
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        playList(album.tracks, 0);
+                      }}
+                      title={`Reproducir ${album.name}`}
+                      aria-label={`Reproducir ${album.name}`}
+                      className="absolute bottom-2 right-2 flex h-10 w-10 translate-y-1 items-center justify-center rounded-full bg-[#0066FF] text-white opacity-0 shadow-glow transition hover:scale-105 hover:bg-[#2B82FF] group-hover:translate-y-0 group-hover:opacity-100"
+                    >
+                      <Play size={16} className="ml-0.5 fill-current" />
+                    </button>
+                  </div>
+                  <p className="truncate text-sm font-semibold text-white">{album.name}</p>
+                  <p className="mt-0.5 truncate text-xs text-[#9CA3AF]">{album.artist}</p>
+                  <p className="mt-1 text-[11px] text-zinc-500">
+                    {album.trackCount} {album.trackCount === 1 ? 'canción' : 'canciones'}
+                  </p>
+                </div>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+
+      {/* ARTIST DETAIL HEADER (when user clicked an artist) */}
+      {activeArtistSummary && (
+        <div className="space-y-4">
           <button
             type="button"
             onClick={() => setSelectedArtist(null)}
-            className={`rounded-xl px-3 py-1.5 text-xs font-medium transition ${
-              selectedArtist === null
-                ? 'bg-[#0066FF] font-semibold text-white'
-                : 'border border-white/[0.08] bg-[#0D1426] text-zinc-300 hover:bg-[#121C36]'
-            }`}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-[#0D1426] px-3 py-1.5 text-xs font-semibold text-zinc-200 transition hover:border-[#0066FF]/50 hover:bg-[#121C36] hover:text-white"
           >
-            Todos los artistas ({artists.length})
+            <ArrowLeft size={14} />
+            <span>Volver a Artistas</span>
           </button>
-          {artists.map((artist) => {
-            const active = selectedArtist === artist.name;
-            return (
-              <button
-                key={artist.name}
-                type="button"
-                onClick={() => setSelectedArtist(active ? null : artist.name)}
-                className={`flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium transition ${
-                  active
-                    ? 'bg-[#0066FF] font-semibold text-white'
-                    : 'border border-white/[0.08] bg-[#0D1426] text-zinc-300 hover:bg-[#121C36]'
-                }`}
-              >
-                <User size={12} />
-                <span>{artist.name}</span>
-                <span className="opacity-70">({artist.count})</span>
-              </button>
-            );
-          })}
+
+          <div className="flex flex-col items-center gap-5 rounded-2xl border border-white/[0.08] bg-gradient-to-br from-[#0066FF]/15 via-[#0D1426]/90 to-[#00FF66]/[0.06] p-6 text-center sm:flex-row sm:text-left">
+            <TrackArtwork
+              track={activeArtistSummary.coverTrack}
+              seed={`${activeArtistSummary.name}-${activeArtistSummary.coverTrack.album}`}
+              size="lg"
+              className="!h-28 !w-28 shrink-0 !rounded-full border border-white/15 shadow-xl"
+            />
+            <div className="min-w-0 flex-1">
+              <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-[#93C5FD]">
+                Artista
+              </p>
+              <h2 className="mt-1 truncate text-2xl font-bold text-white sm:text-3xl">
+                {activeArtistSummary.name}
+              </h2>
+              <p className="mt-1.5 text-xs text-[#9CA3AF]">
+                {activeArtistSummary.albumCount}{' '}
+                {activeArtistSummary.albumCount === 1 ? 'álbum' : 'álbumes'} ·{' '}
+                {activeArtistSummary.trackCount}{' '}
+                {activeArtistSummary.trackCount === 1 ? 'canción' : 'canciones'} ·{' '}
+                {formatTotalDuration(activeArtistSummary.totalDurationMs)}
+              </p>
+            </div>
+          </div>
         </div>
       )}
 
-      {filterMode === 'album' && albums.length > 0 && (
-        <div className="flex flex-wrap gap-2">
+      {/* ALBUM DETAIL HEADER (when user clicked an album) */}
+      {activeAlbumSummary && (
+        <div className="space-y-4">
           <button
             type="button"
             onClick={() => setSelectedAlbum(null)}
-            className={`rounded-xl px-3 py-1.5 text-xs font-medium transition ${
-              selectedAlbum === null
-                ? 'bg-[#0066FF] font-semibold text-white'
-                : 'border border-white/[0.08] bg-[#0D1426] text-zinc-300 hover:bg-[#121C36]'
-            }`}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-[#0D1426] px-3 py-1.5 text-xs font-semibold text-zinc-200 transition hover:border-[#0066FF]/50 hover:bg-[#121C36] hover:text-white"
           >
-            Todos los álbumes ({albums.length})
+            <ArrowLeft size={14} />
+            <span>Volver a Álbumes</span>
           </button>
-          {albums.map((album) => {
-            const active = selectedAlbum === album.name;
-            return (
-              <button
-                key={album.name}
-                type="button"
-                onClick={() => setSelectedAlbum(active ? null : album.name)}
-                className={`flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium transition ${
-                  active
-                    ? 'bg-[#0066FF] font-semibold text-white'
-                    : 'border border-white/[0.08] bg-[#0D1426] text-zinc-300 hover:bg-[#121C36]'
-                }`}
-              >
-                <Disc3 size={12} />
-                <span>{album.name}</span>
-                <span className="opacity-70">({album.count})</span>
-              </button>
-            );
-          })}
+
+          <div className="flex flex-col items-center gap-5 rounded-2xl border border-white/[0.08] bg-gradient-to-br from-[#0066FF]/15 via-[#0D1426]/90 to-[#00FF66]/[0.06] p-6 text-center sm:flex-row sm:text-left">
+            <TrackArtwork
+              track={activeAlbumSummary.coverTrack}
+              seed={`${activeAlbumSummary.artist}-${activeAlbumSummary.name}`}
+              size="lg"
+              className="!h-28 !w-28 shrink-0 !rounded-2xl border border-white/15 shadow-xl"
+            />
+            <div className="min-w-0 flex-1">
+              <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-[#93C5FD]">
+                Álbum
+              </p>
+              <h2 className="mt-1 truncate text-2xl font-bold text-white sm:text-3xl">
+                {activeAlbumSummary.name}
+              </h2>
+              <div className="mt-1.5 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-xs text-[#9CA3AF] sm:justify-start">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFilterMode('artist');
+                    setSelectedAlbum(null);
+                    setSelectedArtist(activeAlbumSummary.artist);
+                  }}
+                  className="font-semibold text-white transition hover:text-[#2B82FF] hover:underline"
+                >
+                  {activeAlbumSummary.artist}
+                </button>
+                <span>·</span>
+                <span>
+                  {activeAlbumSummary.trackCount}{' '}
+                  {activeAlbumSummary.trackCount === 1 ? 'canción' : 'canciones'}
+                </span>
+                <span>·</span>
+                <span>{formatTotalDuration(activeAlbumSummary.totalDurationMs)}</span>
+              </div>
+            </div>
+          </div>
         </div>
       )}
 
-      {/* Main track table */}
-      <TrackTable
-        tracks={filteredTracks}
-        sortField={sortField}
-        sortOrder={sortOrder}
-        onSortChange={handleSortChange}
-        onOpenNewPlaylist={(track) => openNewPlaylistModal(track)}
-        emptyTitle={
-          searchQuery.trim() ? 'Sin resultados para tu búsqueda' : 'Tu biblioteca está vacía'
-        }
-        emptySubtitle={
-          searchQuery.trim()
-            ? 'Prueba con otro término o limpia el filtro.'
-            : 'Conecta tu carpeta de Google Drive en Configuración o activa el Modo Demo en la barra lateral.'
-        }
-      />
+      {/* Track table — ONLY shown in "Todas" OR inside a selected Artist/Album */}
+      {!isCatalogView && (
+        <TrackTable
+          tracks={filteredTracks}
+          sortField={sortField}
+          sortOrder={sortOrder}
+          onSortChange={handleSortChange}
+          onOpenNewPlaylist={(track) => openNewPlaylistModal(track)}
+          emptyTitle={
+            searchQuery.trim() ? 'Sin resultados para tu búsqueda' : 'Tu biblioteca está vacía'
+          }
+          emptySubtitle={
+            searchQuery.trim()
+              ? 'Prueba con otro término o limpia el filtro.'
+              : 'Conecta tu carpeta de Google Drive en Configuración o activa el Modo Demo en la barra lateral.'
+          }
+        />
+      )}
     </div>
   );
 };
