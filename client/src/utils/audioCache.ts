@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { triggerOwnerAuthRequired } from '../api/client';
-import type { Track } from '../types/api';
+import type { Playlist, PlaylistDetail, Track } from '../types/api';
 import {
   extractEmbeddedArtwork,
   validateArtworkBytes,
@@ -9,11 +9,13 @@ import {
 import { isSafeStreamUrl } from './format';
 
 const DB_NAME = 'bm_audio_cache_v1';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const STORE_NAME = 'tracks';
 const INDEX_LAST_ACCESSED = 'by_lastAccessedAt';
 const ARTWORK_STORE_NAME = 'artwork';
 const ARTWORK_INDEX_CACHED_AT = 'by_cachedAt';
+const OFFLINE_META_STORE_NAME = 'offline_meta';
+const OFFLINE_SNAPSHOT_KEY = 'snapshot';
 const MAX_CACHED_ARTWORKS = 200;
 const EMBEDDED_ARTWORK_SCAN_BYTES = 524_288; // 512 KiB
 
@@ -64,6 +66,18 @@ interface CachedArtworkRecord {
   blob: Blob;
   mimeType: SafeArtworkMime;
   cachedAt: number;
+}
+
+export interface OfflineLibrarySnapshot {
+  username: string | null;
+  tracks: Track[];
+  playlists: Playlist[];
+  playlistDetails?: Record<string, PlaylistDetail>;
+  savedAt: number;
+}
+
+interface OfflineSnapshotRecord extends OfflineLibrarySnapshot {
+  key: string;
 }
 
 export interface CachedAudioResult {
@@ -322,6 +336,10 @@ function openCacheDb(): Promise<IDBDatabase | null> {
         }
         if (!artworkStore.indexNames.contains(ARTWORK_INDEX_CACHED_AT)) {
           artworkStore.createIndex(ARTWORK_INDEX_CACHED_AT, 'cachedAt', { unique: false });
+        }
+
+        if (!db.objectStoreNames.contains(OFFLINE_META_STORE_NAME)) {
+          db.createObjectStore(OFFLINE_META_STORE_NAME, { keyPath: 'key' });
         }
       };
 
@@ -1185,7 +1203,189 @@ export function useTrackArtworkUrl(
   return resolvedUrl;
 }
 
-export async function clearAudioCache(): Promise<void> {
+export async function saveOfflineLibrarySnapshot(
+  snapshot: OfflineLibrarySnapshot
+): Promise<void> {
+  const db = await openCacheDb();
+  if (!db || !db.objectStoreNames.contains(OFFLINE_META_STORE_NAME)) return;
+
+  const writeEpoch = cacheEpoch;
+  try {
+    // Strip any demo tracks so only real library metadata is stored (zero secrets/tokens)
+    const cleanTracks = snapshot.tracks.filter((t) => !t.isDemo && !t.id.startsWith('demo-'));
+    const cleanPlaylists = snapshot.playlists.filter((p) => !p.id.startsWith('demo-'));
+
+    const existing = await loadOfflineLibrarySnapshot();
+    if (writeEpoch !== cacheEpoch) return;
+
+    const mergedDetails: Record<string, PlaylistDetail> = {
+      ...(existing?.playlistDetails ?? {}),
+      ...(snapshot.playlistDetails ?? {}),
+    };
+
+    const record: OfflineSnapshotRecord = {
+      key: OFFLINE_SNAPSHOT_KEY,
+      username: snapshot.username ?? existing?.username ?? null,
+      tracks: cleanTracks,
+      playlists: cleanPlaylists,
+      playlistDetails: mergedDetails,
+      savedAt: snapshot.savedAt || Date.now(),
+    };
+
+    const tx = db.transaction(OFFLINE_META_STORE_NAME, 'readwrite');
+    tx.objectStore(OFFLINE_META_STORE_NAME).put(record);
+    await txDone(tx);
+  } catch {
+    // Non-blocking snapshot persistence
+  }
+}
+
+export async function saveOfflinePlaylistDetail(detail: PlaylistDetail): Promise<void> {
+  if (!detail?.id || detail.id.startsWith('demo-')) return;
+  const db = await openCacheDb();
+  if (!db || !db.objectStoreNames.contains(OFFLINE_META_STORE_NAME)) return;
+
+  const writeEpoch = cacheEpoch;
+  try {
+    const existing = await loadOfflineLibrarySnapshot();
+    if (writeEpoch !== cacheEpoch) return;
+
+    const record: OfflineSnapshotRecord = {
+      key: OFFLINE_SNAPSHOT_KEY,
+      username: existing?.username ?? null,
+      tracks: existing?.tracks ?? [],
+      playlists: existing?.playlists ?? [],
+      playlistDetails: {
+        ...(existing?.playlistDetails ?? {}),
+        [detail.id]: detail,
+      },
+      savedAt: existing?.savedAt ?? Date.now(),
+    };
+
+    const tx = db.transaction(OFFLINE_META_STORE_NAME, 'readwrite');
+    tx.objectStore(OFFLINE_META_STORE_NAME).put(record);
+    await txDone(tx);
+  } catch {
+    // Non-blocking
+  }
+}
+
+export async function loadOfflineLibrarySnapshot(): Promise<OfflineLibrarySnapshot | null> {
+  const db = await openCacheDb();
+  if (!db || !db.objectStoreNames.contains(OFFLINE_META_STORE_NAME)) return null;
+
+  try {
+    const tx = db.transaction(OFFLINE_META_STORE_NAME, 'readonly');
+    const record = (await idbRequest(
+      tx.objectStore(OFFLINE_META_STORE_NAME).get(OFFLINE_SNAPSHOT_KEY)
+    )) as OfflineSnapshotRecord | undefined;
+    if (!record || !Array.isArray(record.tracks) || !Array.isArray(record.playlists)) {
+      return null;
+    }
+    return {
+      username: typeof record.username === 'string' ? record.username : null,
+      tracks: record.tracks,
+      playlists: record.playlists,
+      playlistDetails:
+        record.playlistDetails && typeof record.playlistDetails === 'object'
+          ? record.playlistDetails
+          : undefined,
+      savedAt: typeof record.savedAt === 'number' ? record.savedAt : Date.now(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function hasOfflineCacheData(): Promise<boolean> {
+  const db = await openCacheDb();
+  if (!db) return false;
+
+  try {
+    const tx = db.transaction(STORE_NAME, 'readonly');
+    const trackCount = await idbRequest(tx.objectStore(STORE_NAME).count());
+    if (trackCount > 0) return true;
+  } catch {
+    // Check snapshot fallback
+  }
+
+  const snapshot = await loadOfflineLibrarySnapshot();
+  return snapshot !== null;
+}
+
+export async function cacheMultipleTracks(
+  tracks: Track[],
+  onProgress?: (done: number, total: number, skipped: number) => void,
+  signal?: AbortSignal
+): Promise<{ cached: number; skipped: number; failed: number; budgetReached: boolean }> {
+  const [cachedIds, currentStats] = await Promise.all([listCachedTrackIds(), getAudioCacheStats()]);
+  const maxBytes = currentStats.maxBytes; // 0 === Unlimited
+  let runningTotalBytes = currentStats.totalBytes;
+
+  const total = tracks.length;
+  let cached = 0;
+  let skipped = 0;
+  let failed = 0;
+  let done = 0;
+  let budgetReached = false;
+
+  // Ensure cache is enabled if user explicitly requests offline download
+  if (!isAudioCacheEnabled()) {
+    setAudioCacheEnabled(true);
+  }
+
+  const startEpoch = cacheEpoch;
+
+  for (const track of tracks) {
+    if (signal?.aborted || startEpoch !== cacheEpoch) {
+      break;
+    }
+
+    const isEligible =
+      !track.isDemo &&
+      !track.id.startsWith('demo-') &&
+      !track.streamUrl.startsWith('blob:') &&
+      (track.sizeBytes === 0 || track.sizeBytes <= MAX_SINGLE_TRACK_CACHE_BYTES);
+
+    if (!isEligible || cachedIds.has(track.id)) {
+      skipped += 1;
+      done += 1;
+      onProgress?.(done, total, skipped);
+      continue;
+    }
+
+    // Respect configured cache budget (avoid thrashing LRU & wasting hosting bandwidth)
+    if (maxBytes > 0) {
+      const nextTrackSize = track.sizeBytes > 0 ? track.sizeBytes : 0;
+      if (runningTotalBytes >= maxBytes || (nextTrackSize > 0 && runningTotalBytes + nextTrackSize > maxBytes)) {
+        budgetReached = true;
+        break;
+      }
+    }
+
+    const res = await fetchAndCacheTrack(track, signal);
+    if (signal?.aborted || startEpoch !== cacheEpoch) {
+      break;
+    }
+
+    if (res) {
+      cached += 1;
+      cachedIds.add(track.id);
+      runningTotalBytes += res.sizeBytes;
+    } else {
+      failed += 1;
+    }
+    done += 1;
+    onProgress?.(done, total, skipped);
+  }
+
+  return { cached, skipped, failed, budgetReached };
+}
+
+export async function clearAudioCache(options?: {
+  clearOfflineSnapshot?: boolean;
+}): Promise<void> {
+  const clearOfflineSnapshot = options?.clearOfflineSnapshot ?? true;
   cacheEpoch += 1;
 
   // Immediately abort any in-flight audio & artwork downloads so no stale blob can be written post-logout
@@ -1217,10 +1417,16 @@ export async function clearAudioCache(): Promise<void> {
       if (db.objectStoreNames.contains(ARTWORK_STORE_NAME)) {
         storeNames.push(ARTWORK_STORE_NAME);
       }
+      if (clearOfflineSnapshot && db.objectStoreNames.contains(OFFLINE_META_STORE_NAME)) {
+        storeNames.push(OFFLINE_META_STORE_NAME);
+      }
       const tx = db.transaction(storeNames, 'readwrite');
       tx.objectStore(STORE_NAME).clear();
       if (db.objectStoreNames.contains(ARTWORK_STORE_NAME)) {
         tx.objectStore(ARTWORK_STORE_NAME).clear();
+      }
+      if (clearOfflineSnapshot && db.objectStoreNames.contains(OFFLINE_META_STORE_NAME)) {
+        tx.objectStore(OFFLINE_META_STORE_NAME).clear();
       }
       await txDone(tx);
     } catch {

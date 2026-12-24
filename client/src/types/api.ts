@@ -10,6 +10,7 @@ export interface OwnerStatus {
   authenticated: boolean;
   username: string | null;
   csrfToken: string | null;
+  rememberMe?: boolean;
 }
 
 export interface SecurityEvent {

@@ -19,6 +19,10 @@ DirectoryIndex index.php
   </FilesMatch>
 </IfModule>
 
+<IfModule mod_mime.c>
+  AddType application/manifest+json .webmanifest
+</IfModule>
+
 <IfModule mod_headers.c>
   Header always unset X-Powered-By
   # Apply fallback security headers strictly to static assets (index.php emits exact API/SPA headers without duplicates on Apache/LSAPI)
@@ -31,9 +35,10 @@ DirectoryIndex index.php
     Header setifempty Cross-Origin-Opener-Policy "same-origin"
     Header setifempty Strict-Transport-Security "max-age=31536000; includeSubDomains" env=HTTPS
   </FilesMatch>
-  # Ensure PWA Service Worker updates propagate immediately
+  # Ensure PWA Service Worker updates propagate immediately across browsers and Cloudflare
   <Files "sw.js">
-    Header set Cache-Control "no-cache, must-revalidate"
+    Header set Cache-Control "no-cache, no-store, must-revalidate"
+    Header set CDN-Cache-Control "no-store"
   </Files>
 </IfModule>
 

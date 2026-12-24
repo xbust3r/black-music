@@ -31,6 +31,7 @@ final class Database
         foreach (Schema::statements() as $sql) {
             $pdo->exec($sql);
         }
+        Schema::migrate($pdo);
 
         foreach ([$config->dbPath, $config->dbPath . '-wal', $config->dbPath . '-shm'] as $dbFile) {
             if (is_file($dbFile)) {

@@ -14,11 +14,16 @@ final class OwnerAuthService
     public const MIN_PASSWORD_LENGTH = 10;
     public const MAX_PASSWORD_BYTES = 128;
     public const MAX_BCRYPT_PASSWORD_BYTES = 72;
-    public const IDLE_TIMEOUT_SECONDS = 86400;     // 24 hours
-    public const ABSOLUTE_TIMEOUT_SECONDS = 604800; // 7 days
+    public const IDLE_TIMEOUT_SECONDS = 86400;        // 24 hours
+    public const ABSOLUTE_TIMEOUT_SECONDS = 604800;   // 7 days
+    public const REMEMBER_ME_TTL_SECONDS = 2592000;   // 30 days
+    public const REMEMBER_ROTATION_GRACE_SECONDS = 15;
+    private const MAX_REMEMBER_TOKENS = 10;
+    private const REMEMBER_COOKIE_REGEX = '/^([a-f0-9]{32}):([a-f0-9]{64})$/';
     private const SESSION_VERSION_KEY = 'owner_session_version';
 
     private static ?string $dummyHash = null;
+    private ?string $lastIssuedRememberCookie = null;
 
     public function __construct(
         private readonly PDO $pdo,
@@ -85,9 +90,9 @@ final class OwnerAuthService
     }
 
     /**
-     * @return array{setupRequired: bool, authenticated: bool, username: ?string, csrfToken: ?string}
+     * @return array{setupRequired: bool, authenticated: bool, username: ?string, csrfToken: ?string, rememberMe: bool}
      */
-    public function getStatus(bool $isHttps): array
+    public function getStatus(bool $isHttps, string $clientIp = '', string $userAgent = ''): array
     {
         $hasOwner = $this->hasOwner();
         if (!$hasOwner) {
@@ -96,16 +101,18 @@ final class OwnerAuthService
                 'authenticated' => false,
                 'username' => null,
                 'csrfToken' => null,
+                'rememberMe' => false,
             ];
         }
 
-        $ownerId = $this->getAuthenticatedOwnerId($isHttps);
+        $ownerId = $this->getAuthenticatedOwnerId($isHttps, null, $clientIp, $userAgent);
         if ($ownerId === null) {
             return [
                 'setupRequired' => false,
                 'authenticated' => false,
                 'username' => null,
                 'csrfToken' => null,
+                'rememberMe' => false,
             ];
         }
 
@@ -115,19 +122,21 @@ final class OwnerAuthService
         $csrfToken = isset($_SESSION['csrf_token']) && is_string($_SESSION['csrf_token'])
             ? $_SESSION['csrf_token']
             : null;
+        $rememberMe = ($_SESSION['remember_me'] ?? false) === true;
 
         return [
             'setupRequired' => false,
             'authenticated' => true,
             'username' => $username,
             'csrfToken' => $csrfToken,
+            'rememberMe' => $rememberMe,
         ];
     }
 
     /**
      * Atomic first-run owner creation (enforced by SQLite CHECK (id = 1)).
      *
-     * @return array{setupRequired: bool, authenticated: bool, username: ?string, csrfToken: ?string}
+     * @return array{setupRequired: bool, authenticated: bool, username: ?string, csrfToken: ?string, rememberMe: bool}
      */
     public function setupOwner(
         mixed $usernameInput,
@@ -135,6 +144,7 @@ final class OwnerAuthService
         bool $isHttps,
         string $clientIp = '127.0.0.1',
         string $userAgent = '',
+        bool $rememberMe = false,
     ): array {
         if ($this->hasOwner()) {
             throw new HttpException(409, 'OWNER_ALREADY_CONFIGURED', 'Owner account is already configured');
@@ -160,7 +170,7 @@ final class OwnerAuthService
             $this->settings->set(self::SESSION_VERSION_KEY, '1');
         }
 
-        $this->establishOwnerSession(1, $username, $isHttps);
+        $this->establishOwnerSession(1, $username, $isHttps, null, $rememberMe);
         $this->securityLog->record('owner_setup', $clientIp, $userAgent);
 
         return [
@@ -168,13 +178,14 @@ final class OwnerAuthService
             'authenticated' => true,
             'username' => $username,
             'csrfToken' => (string) $_SESSION['csrf_token'],
+            'rememberMe' => $rememberMe,
         ];
     }
 
     /**
-     * Rate-limited, constant-time owner login.
+     * Rate-limited, constant-time owner login with optional 30-day Remember Me persistent token.
      *
-     * @return array{setupRequired: bool, authenticated: bool, username: ?string, csrfToken: ?string}
+     * @return array{setupRequired: bool, authenticated: bool, username: ?string, csrfToken: ?string, rememberMe: bool}
      */
     public function login(
         mixed $usernameInput,
@@ -182,6 +193,7 @@ final class OwnerAuthService
         string $clientIp,
         bool $isHttps,
         string $userAgent = '',
+        bool $rememberMe = false,
     ): array {
         if (!is_string($usernameInput) || !is_string($passwordInput)) {
             throw new HttpException(400, 'INVALID_CREDENTIALS_INPUT', 'Username and password must be strings');
@@ -247,7 +259,7 @@ final class OwnerAuthService
         }
 
         $storedUsername = (string) $owner['username'];
-        $this->establishOwnerSession(1, $storedUsername, $isHttps);
+        $this->establishOwnerSession(1, $storedUsername, $isHttps, null, $rememberMe);
         $this->securityLog->record('login_success', $clientIp, $userAgent);
 
         return [
@@ -255,14 +267,16 @@ final class OwnerAuthService
             'authenticated' => true,
             'username' => $storedUsername,
             'csrfToken' => (string) $_SESSION['csrf_token'],
+            'rememberMe' => $rememberMe,
         ];
     }
 
     /**
-     * Rotates the owner password, increments owner_session_version (invalidating all other sessions),
-     * regenerates the current session ID & CSRF token, and logs the security event.
+     * Rotates the owner password, increments owner_session_version (invalidating all other sessions
+     * and all remember_tokens), regenerates the current session ID & CSRF token, and re-issues
+     * a fresh remember token for the current device if it was remembered.
      *
-     * @return array{setupRequired: bool, authenticated: bool, username: ?string, csrfToken: ?string}
+     * @return array{setupRequired: bool, authenticated: bool, username: ?string, csrfToken: ?string, rememberMe: bool}
      */
     public function changePassword(
         mixed $currentPasswordInput,
@@ -272,6 +286,7 @@ final class OwnerAuthService
         string $userAgent = '',
     ): array {
         $this->requireAuthenticated($isHttps);
+        $wasRemembered = ($_SESSION['remember_me'] ?? false) === true;
 
         if (!is_string($currentPasswordInput) || $currentPasswordInput === '' || strlen($currentPasswordInput) > self::MAX_PASSWORD_BYTES) {
             throw new HttpException(400, 'INVALID_PASSWORD', 'Current password must be a non-empty string');
@@ -324,7 +339,9 @@ final class OwnerAuthService
         $upd->execute([$newHash, $now]);
 
         $newVersion = $this->bumpSessionVersion();
-        $this->establishOwnerSession(1, $username, $isHttps, $newVersion);
+        $this->pdo->exec('DELETE FROM remember_tokens');
+
+        $this->establishOwnerSession(1, $username, $isHttps, $newVersion, $wasRemembered);
         $this->rateLimiter->clear($buckets);
         $this->securityLog->record('password_changed', $clientIp, $userAgent);
 
@@ -333,12 +350,14 @@ final class OwnerAuthService
             'authenticated' => true,
             'username' => $username,
             'csrfToken' => (string) $_SESSION['csrf_token'],
+            'rememberMe' => $wasRemembered,
         ];
     }
 
     /**
-     * Global session revocation by bumping owner_session_version.
-     * When $keepCurrent is true, re-stamps and regenerates the caller's session; otherwise logs out all sessions.
+     * Global session revocation by bumping owner_session_version and wiping all remember_tokens.
+     * When $keepCurrent is true, re-stamps and regenerates the caller's session (and re-issues a
+     * remember token if the current device had rememberMe enabled); otherwise logs out all sessions.
      *
      * @return array<string, mixed>
      */
@@ -349,8 +368,10 @@ final class OwnerAuthService
         string $userAgent = '',
     ): array {
         $this->requireAuthenticated($isHttps);
+        $wasRemembered = ($_SESSION['remember_me'] ?? false) === true;
 
         $newVersion = $this->bumpSessionVersion();
+        $this->pdo->exec('DELETE FROM remember_tokens');
         $this->securityLog->record('sessions_revoked', $clientIp, $userAgent);
 
         if (!$keepCurrent) {
@@ -367,44 +388,32 @@ final class OwnerAuthService
             $username = is_string($fetched) ? $fetched : 'owner';
         }
 
-        $this->establishOwnerSession(1, $username, $isHttps, $newVersion);
+        $this->establishOwnerSession(1, $username, $isHttps, $newVersion, $wasRemembered);
 
         return [
             'setupRequired' => false,
             'authenticated' => true,
             'username' => $username,
             'csrfToken' => (string) $_SESSION['csrf_token'],
+            'rememberMe' => $wasRemembered,
         ];
     }
 
     public function logout(bool $isHttps): void
     {
-        $this->ensureSessionStarted($isHttps);
-
-        $_SESSION = [];
-
-        if (PHP_SAPI !== 'cli' && !headers_sent()) {
-            setcookie($this->sessionName($isHttps), '', [
-                'expires' => time() - 42000,
-                'path' => '/',
-                'domain' => '',
-                'secure' => $isHttps,
-                'httponly' => true,
-                'samesite' => 'Lax',
-            ]);
-        }
-
-        if (session_status() === PHP_SESSION_ACTIVE) {
-            @session_destroy();
-        }
+        // Always revoke & expire any remember token on this device
+        $this->revokeCurrentRememberCookie($isHttps);
+        $this->destroyPhpSessionOnly($isHttps);
     }
 
     /**
-     * Validates active owner session + idle/absolute expiry + session version. Throws 401 OWNER_AUTH_REQUIRED if invalid.
+     * Validates active owner session + idle/absolute expiry + session version (or falls back to
+     * OWASP selector/validator Remember Me cookie with sliding rotation).
+     * Throws 401 OWNER_AUTH_REQUIRED if unauthenticated.
      */
-    public function requireAuthenticated(bool $isHttps): int
+    public function requireAuthenticated(bool $isHttps, string $clientIp = '', string $userAgent = ''): int
     {
-        $ownerId = $this->getAuthenticatedOwnerId($isHttps);
+        $ownerId = $this->getAuthenticatedOwnerId($isHttps, null, $clientIp, $userAgent);
         if ($ownerId === null) {
             throw new HttpException(401, 'OWNER_AUTH_REQUIRED', 'Authentication required');
         }
@@ -413,49 +422,57 @@ final class OwnerAuthService
 
     /**
      * Returns authenticated owner_id (1) or null if unauthenticated / expired / globally revoked.
+     * NEVER creates a PHP session file when neither a valid session cookie nor a valid remember cookie is present.
      */
-    public function getAuthenticatedOwnerId(bool $isHttps, ?int $now = null): ?int
-    {
-        // Clia HIGH-1: Never create session files or emit Set-Cookie on unauthenticated HTTP requests without a cookie
-        if (PHP_SAPI !== 'cli' && session_status() !== PHP_SESSION_ACTIVE) {
-            if (!$this->hasSessionCookie($isHttps)) {
-                return null;
+    public function getAuthenticatedOwnerId(
+        bool $isHttps,
+        ?int $now = null,
+        string $clientIp = '',
+        string $userAgent = '',
+    ): ?int {
+        $now = $now ?? time();
+        $hasActiveOrStoredSession = $this->hasExistingPhpSession($isHttps);
+
+        if ($hasActiveOrStoredSession) {
+            $this->ensureSessionStarted($isHttps);
+
+            $ownerId = $_SESSION['owner_id'] ?? null;
+            if (is_int($ownerId) && $ownerId === 1) {
+                $sessionVersion = (int) ($_SESSION['session_version'] ?? 0);
+                if ($sessionVersion !== $this->getSessionVersion()) {
+                    $this->logout($isHttps);
+                    return null;
+                }
+
+                $loginAt = isset($_SESSION['login_at']) && is_int($_SESSION['login_at']) ? $_SESSION['login_at'] : 0;
+                $lastActivity = isset($_SESSION['last_activity']) && is_int($_SESSION['last_activity']) ? $_SESSION['last_activity'] : 0;
+                $isRemembered = ($_SESSION['remember_me'] ?? false) === true;
+
+                $maxIdle = $isRemembered ? self::REMEMBER_ME_TTL_SECONDS : self::IDLE_TIMEOUT_SECONDS;
+                $maxAbsolute = $isRemembered ? self::REMEMBER_ME_TTL_SECONDS : self::ABSOLUTE_TIMEOUT_SECONDS;
+
+                $idleExpired = ($now - $lastActivity) > $maxIdle;
+                $absoluteExpired = ($now - $loginAt) > $maxAbsolute;
+
+                if ($loginAt > 0 && $lastActivity > 0 && !$idleExpired && !$absoluteExpired) {
+                    if (!isset($_SESSION['csrf_token']) || !is_string($_SESSION['csrf_token']) || strlen($_SESSION['csrf_token']) < 32) {
+                        $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+                    }
+                    $_SESSION['last_activity'] = $now;
+                    return $ownerId;
+                }
+
+                // Active PHP session expired -> clear PHP session before attempting remember cookie fallback
+                $this->destroyPhpSessionOnly($isHttps);
             }
         }
 
-        $this->ensureSessionStarted($isHttps);
-
-        $ownerId = $_SESSION['owner_id'] ?? null;
-        if (!is_int($ownerId) || $ownerId !== 1) {
-            return null;
+        // No valid PHP session: attempt transparent sliding-rotation re-auth ONLY if remember cookie exists
+        if ($this->hasRememberCookie($isHttps)) {
+            return $this->tryAuthenticateFromRememberCookie($isHttps, $now, $clientIp, $userAgent);
         }
 
-        // Verify session_version against owner_session_version for global revocation
-        $sessionVersion = (int) ($_SESSION['session_version'] ?? 0);
-        if ($sessionVersion !== $this->getSessionVersion()) {
-            $this->logout($isHttps);
-            return null;
-        }
-
-        $now = $now ?? time();
-        $loginAt = isset($_SESSION['login_at']) && is_int($_SESSION['login_at']) ? $_SESSION['login_at'] : 0;
-        $lastActivity = isset($_SESSION['last_activity']) && is_int($_SESSION['last_activity']) ? $_SESSION['last_activity'] : 0;
-
-        $idleExpired = ($now - $lastActivity) > self::IDLE_TIMEOUT_SECONDS;
-        $absoluteExpired = ($now - $loginAt) > self::ABSOLUTE_TIMEOUT_SECONDS;
-
-        if ($loginAt <= 0 || $lastActivity <= 0 || $idleExpired || $absoluteExpired) {
-            $this->logout($isHttps);
-            return null;
-        }
-
-        // Ensure CSRF token exists in valid session
-        if (!isset($_SESSION['csrf_token']) || !is_string($_SESSION['csrf_token']) || strlen($_SESSION['csrf_token']) < 32) {
-            $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
-        }
-
-        $_SESSION['last_activity'] = $now;
-        return $ownerId;
+        return null;
     }
 
     public function currentOwnerId(): ?int
@@ -492,30 +509,336 @@ final class OwnerAuthService
         return isset($_COOKIE[$cookieName]) && is_string($_COOKIE[$cookieName]) && $_COOKIE[$cookieName] !== '';
     }
 
+    public function hasRememberCookie(bool $isHttps): bool
+    {
+        $cookieName = $this->rememberCookieName($isHttps);
+        return isset($_COOKIE[$cookieName]) && is_string($_COOKIE[$cookieName]) && $_COOKIE[$cookieName] !== '';
+    }
+
     public function sessionName(bool $isHttps): string
     {
         return $isHttps ? '__Host-bm_session' : 'bm_session';
     }
 
-    private function establishOwnerSession(int $ownerId, string $username, bool $isHttps, ?int $sessionVersion = null): void
+    public function rememberCookieName(bool $isHttps): string
     {
-        $this->ensureSessionStarted($isHttps);
+        return $isHttps ? '__Host-bm_remember' : 'bm_remember';
+    }
+
+    /**
+     * Returns the most recently issued remember cookie value in this process (useful for automated tests).
+     */
+    public function getLastIssuedRememberCookie(): ?string
+    {
+        return $this->lastIssuedRememberCookie;
+    }
+
+    /**
+     * OWASP Selector/Validator Remember Me verification with BEGIN IMMEDIATE (SQLite 3.26+ compatible)
+     * and 15-second rotated_at concurrency grace window for parallel PWA startup requests.
+     */
+    private function tryAuthenticateFromRememberCookie(
+        bool $isHttps,
+        int $now,
+        string $clientIp = '',
+        string $userAgent = '',
+    ): ?int {
+        $cookieName = $this->rememberCookieName($isHttps);
+        $rawCookie = isset($_COOKIE[$cookieName]) && is_string($_COOKIE[$cookieName])
+            ? trim($_COOKIE[$cookieName])
+            : '';
+
+        if (preg_match(self::REMEMBER_COOKIE_REGEX, $rawCookie, $matches) !== 1) {
+            $this->clearRememberCookie($isHttps);
+            return null;
+        }
+
+        $selector = $matches[1];
+        $validator = $matches[2];
+        $effectiveIp = $clientIp !== ''
+            ? $clientIp
+            : (is_string($_SERVER['REMOTE_ADDR'] ?? null) && $_SERVER['REMOTE_ADDR'] !== '' ? $_SERVER['REMOTE_ADDR'] : 'unknown');
+        $effectiveUa = $userAgent !== ''
+            ? $userAgent
+            : (is_string($_SERVER['HTTP_USER_AGENT'] ?? null) ? $_SERVER['HTTP_USER_AGENT'] : '');
+
+        $graceCutoff = $now - self::REMEMBER_ROTATION_GRACE_SECONDS;
+        $currentVersion = $this->getSessionVersion();
+
+        $action = 'invalid';
+        $shouldLogInvalid = false;
+        $ownerId = 0;
+        $tokenVersion = 0;
+        $username = '';
+
+        $this->pdo->exec('BEGIN IMMEDIATE');
+        $inTx = true;
+        try {
+            $stmt = $this->pdo->prepare(
+                'SELECT selector, validator_hash, owner_id, session_version, expires_at, rotated_at
+                 FROM remember_tokens
+                 WHERE selector = ?'
+            );
+            $stmt->execute([$selector]);
+            $row = $stmt->fetch();
+
+            if (!is_array($row)) {
+                $action = 'missing';
+            } else {
+                $ownerId = (int) $row['owner_id'];
+                $expiresAt = (int) $row['expires_at'];
+                $tokenVersion = (int) $row['session_version'];
+                $expectedHash = (string) $row['validator_hash'];
+                $rotatedAt = $row['rotated_at'] !== null ? (int) $row['rotated_at'] : null;
+                $validatorOk = hash_equals($expectedHash, hash('sha256', $validator));
+
+                if ($ownerId !== 1 || $expiresAt <= $now || $tokenVersion !== $currentVersion || !$validatorOk) {
+                    $del = $this->pdo->prepare('DELETE FROM remember_tokens WHERE selector = ?');
+                    $del->execute([$selector]);
+                    $action = 'invalid';
+                    // Log theft/forgery attempt when selector exists but validator mismatches (Astra L2)
+                    if (!$validatorOk) {
+                        $shouldLogInvalid = true;
+                    }
+                } elseif ($rotatedAt !== null && $rotatedAt < $graceCutoff) {
+                    // Replay past 15s concurrency grace window -> delete & audit log!
+                    $del = $this->pdo->prepare('DELETE FROM remember_tokens WHERE selector = ?');
+                    $del->execute([$selector]);
+                    $action = 'invalid';
+                    $shouldLogInvalid = true;
+                } else {
+                    $ownerStmt = $this->pdo->prepare('SELECT username FROM owners WHERE id = ?');
+                    $ownerStmt->execute([$ownerId]);
+                    $fetchedUser = $ownerStmt->fetchColumn();
+
+                    if (!is_string($fetchedUser) || $fetchedUser === '') {
+                        $del = $this->pdo->prepare('DELETE FROM remember_tokens WHERE selector = ?');
+                        $del->execute([$selector]);
+                        $action = 'invalid';
+                    } elseif ($rotatedAt === null) {
+                        // First valid request: mark rotated_at for 15s grace window & rotate token after commit
+                        $upd = $this->pdo->prepare('UPDATE remember_tokens SET rotated_at = ? WHERE selector = ?');
+                        $upd->execute([$now, $selector]);
+                        $username = $fetchedUser;
+                        $action = 'rotate';
+                    } else {
+                        // Concurrent parallel request within 15s grace window: accept WITHOUT re-rotating or clearing
+                        $username = $fetchedUser;
+                        $action = 'grace';
+                    }
+                }
+            }
+
+            // Clean up any other stale rotated tokens and expired rows
+            $prune = $this->pdo->prepare(
+                'DELETE FROM remember_tokens
+                 WHERE expires_at <= ?
+                    OR (rotated_at IS NOT NULL AND rotated_at < ?)'
+            );
+            $prune->execute([$now, $graceCutoff]);
+
+            $this->pdo->exec('COMMIT');
+            $inTx = false;
+        } catch (\Throwable $e) {
+            if ($inTx) {
+                try {
+                    $this->pdo->exec('ROLLBACK');
+                } catch (\Throwable) {
+                    // Ignore rollback error if transaction already closed
+                }
+            }
+            throw $e;
+        }
+
+        if ($action === 'rotate') {
+            $this->establishOwnerSession($ownerId, $username, $isHttps, $tokenVersion, true, true);
+            return $ownerId;
+        }
+
+        if ($action === 'grace') {
+            $this->establishOwnerSession($ownerId, $username, $isHttps, $tokenVersion, true, false);
+            return $ownerId;
+        }
+
+        if ($shouldLogInvalid) {
+            $this->securityLog->record('remember_token_invalid', $effectiveIp, $effectiveUa);
+        }
+
+        $this->clearRememberCookie($isHttps);
+        return null;
+    }
+
+    private function issueRememberToken(int $ownerId, int $sessionVersion, bool $isHttps): void
+    {
+        $now = time();
+        $expiresAt = $now + self::REMEMBER_ME_TTL_SECONDS;
+        $graceCutoff = $now - self::REMEMBER_ROTATION_GRACE_SECONDS;
+        $selector = bin2hex(random_bytes(16));  // 32 hex chars
+        $validator = bin2hex(random_bytes(32)); // 64 hex chars
+        $validatorHash = hash('sha256', $validator);
+        $createdAt = gmdate('Y-m-d\TH:i:s\Z', $now);
+
+        $pruneExpired = $this->pdo->prepare(
+            'DELETE FROM remember_tokens
+             WHERE expires_at <= ?
+                OR (rotated_at IS NOT NULL AND rotated_at < ?)'
+        );
+        $pruneExpired->execute([$now, $graceCutoff]);
+
+        $insert = $this->pdo->prepare(
+            'INSERT INTO remember_tokens (selector, validator_hash, owner_id, session_version, expires_at, created_at, rotated_at)
+             VALUES (?, ?, ?, ?, ?, ?, NULL)'
+        );
+        $insert->execute([$selector, $validatorHash, $ownerId, $sessionVersion, $expiresAt, $createdAt]);
+
+        // Keep at most MAX_REMEMBER_TOKENS (10) active unrotated device tokens (preserving active grace-window rows)
+        $pruneExcess = $this->pdo->prepare(
+            'DELETE FROM remember_tokens
+             WHERE rotated_at IS NULL
+               AND selector NOT IN (
+                   SELECT selector FROM remember_tokens
+                   WHERE rotated_at IS NULL
+                   ORDER BY expires_at DESC, rowid DESC
+                   LIMIT ?
+               )'
+        );
+        $pruneExcess->execute([self::MAX_REMEMBER_TOKENS]);
+
+        $cookieValue = $selector . ':' . $validator;
+        $this->lastIssuedRememberCookie = $cookieValue;
+
+        if (PHP_SAPI !== 'cli' && !headers_sent()) {
+            setcookie($this->rememberCookieName($isHttps), $cookieValue, [
+                'expires' => $expiresAt,
+                'path' => '/',
+                'domain' => '',
+                'secure' => $isHttps,
+                'httponly' => true,
+                'samesite' => 'Lax',
+            ]);
+        }
+    }
+
+    private function revokeCurrentRememberCookie(bool $isHttps): void
+    {
+        $cookieName = $this->rememberCookieName($isHttps);
+        $rawCookie = isset($_COOKIE[$cookieName]) && is_string($_COOKIE[$cookieName])
+            ? trim($_COOKIE[$cookieName])
+            : '';
+
+        if (preg_match(self::REMEMBER_COOKIE_REGEX, $rawCookie, $matches) === 1) {
+            $del = $this->pdo->prepare('DELETE FROM remember_tokens WHERE selector = ?');
+            $del->execute([$matches[1]]);
+        }
+
+        $this->clearRememberCookie($isHttps);
+    }
+
+    private function clearRememberCookie(bool $isHttps): void
+    {
+        $cookieName = $this->rememberCookieName($isHttps);
+        $this->lastIssuedRememberCookie = null;
+        unset($_COOKIE[$cookieName]);
+
+        if (PHP_SAPI !== 'cli' && !headers_sent()) {
+            setcookie($cookieName, '', [
+                'expires' => time() - 42000,
+                'path' => '/',
+                'domain' => '',
+                'secure' => $isHttps,
+                'httponly' => true,
+                'samesite' => 'Lax',
+            ]);
+        }
+    }
+
+    private function destroyPhpSessionOnly(bool $isHttps): void
+    {
+        if ($this->hasExistingPhpSession($isHttps)) {
+            $this->ensureSessionStarted($isHttps);
+        }
+
+        $_SESSION = [];
+
+        if (PHP_SAPI !== 'cli' && !headers_sent()) {
+            setcookie($this->sessionName($isHttps), '', [
+                'expires' => time() - 42000,
+                'path' => '/',
+                'domain' => '',
+                'secure' => $isHttps,
+                'httponly' => true,
+                'samesite' => 'Lax',
+            ]);
+        }
+
+        if (session_status() === PHP_SESSION_ACTIVE) {
+            @session_destroy();
+        }
+    }
+
+    private function hasExistingPhpSession(bool $isHttps): bool
+    {
+        if (session_status() === PHP_SESSION_ACTIVE) {
+            return true;
+        }
+        if (PHP_SAPI !== 'cli') {
+            return $this->hasSessionCookie($isHttps);
+        }
+        $sid = session_id();
+        return $sid !== '' && is_file($this->config->sessionsDir . '/sess_' . $sid);
+    }
+
+    private function establishOwnerSession(
+        int $ownerId,
+        string $username,
+        bool $isHttps,
+        ?int $sessionVersion = null,
+        bool $rememberMe = false,
+        bool $issueNewRememberToken = true,
+    ): void {
+        $this->ensureSessionStarted($isHttps, $rememberMe);
         if (session_status() === PHP_SESSION_ACTIVE) {
             session_regenerate_id(true);
         }
 
+        $effectiveVersion = $sessionVersion ?? $this->getSessionVersion();
         $now = time();
         $_SESSION = [
             'owner_id' => $ownerId,
             'owner_username' => $username,
             'login_at' => $now,
             'last_activity' => $now,
-            'session_version' => $sessionVersion ?? $this->getSessionVersion(),
+            'session_version' => $effectiveVersion,
+            'remember_me' => $rememberMe,
             'csrf_token' => bin2hex(random_bytes(32)),
         ];
+
+        if ($rememberMe) {
+            // Keep the PHP session cookie warm for 30 days alongside the sliding remember token
+            if (PHP_SAPI !== 'cli' && !headers_sent() && session_status() === PHP_SESSION_ACTIVE) {
+                setcookie($this->sessionName($isHttps), session_id(), [
+                    'expires' => $now + self::REMEMBER_ME_TTL_SECONDS,
+                    'path' => '/',
+                    'domain' => '',
+                    'secure' => $isHttps,
+                    'httponly' => true,
+                    'samesite' => 'Lax',
+                ]);
+            }
+            if ($issueNewRememberToken) {
+                $this->issueRememberToken($ownerId, $effectiveVersion, $isHttps);
+            }
+        } else {
+            // Clear any stale remember cookie when logging in without rememberMe
+            if ($this->hasRememberCookie($isHttps)) {
+                $this->revokeCurrentRememberCookie($isHttps);
+            } else {
+                $this->lastIssuedRememberCookie = null;
+            }
+        }
     }
 
-    private function ensureSessionStarted(bool $isHttps): void
+    private function ensureSessionStarted(bool $isHttps, bool $rememberMe = false): void
     {
         if (session_status() === PHP_SESSION_ACTIVE) {
             return;
@@ -523,9 +846,10 @@ final class OwnerAuthService
 
         Database::ensurePrivateDir($this->config->sessionsDir);
 
+        $gcMax = $rememberMe ? self::REMEMBER_ME_TTL_SECONDS : self::IDLE_TIMEOUT_SECONDS;
         @ini_set('session.use_strict_mode', '1');
         @ini_set('session.use_trans_sid', '0');
-        @ini_set('session.gc_maxlifetime', (string) self::IDLE_TIMEOUT_SECONDS);
+        @ini_set('session.gc_maxlifetime', (string) $gcMax);
         @ini_set('session.cookie_httponly', '1');
         @ini_set('session.cookie_samesite', 'Lax');
         @ini_set('session.cookie_secure', $isHttps ? '1' : '0');
@@ -538,7 +862,7 @@ final class OwnerAuthService
         } else {
             @ini_set('session.use_only_cookies', '1');
             session_set_cookie_params([
-                'lifetime' => 0,
+                'lifetime' => $rememberMe ? self::REMEMBER_ME_TTL_SECONDS : 0,
                 'path' => '/',
                 'domain' => '',
                 'secure' => $isHttps,

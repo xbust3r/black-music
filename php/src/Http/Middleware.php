@@ -107,7 +107,11 @@ final class Middleware
         }
 
         // Require active authenticated owner session (throws 401 OWNER_AUTH_REQUIRED)
-        $this->ownerAuth->requireAuthenticated($request->isHttps);
+        $this->ownerAuth->requireAuthenticated(
+            $request->isHttps,
+            $request->clientIp,
+            $request->header('user-agent') ?? ''
+        );
 
         // 3. Mandatory X-CSRF-Token on all authenticated mutating routes
         if ($request->isMutating() && !isset(self::CSRF_EXEMPT_MUTATING[$routeKey])) {

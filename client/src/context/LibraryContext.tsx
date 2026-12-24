@@ -9,7 +9,13 @@ import type {
   SyncStatus,
   Track,
 } from '../types/api';
+import {
+  loadOfflineLibrarySnapshot,
+  saveOfflineLibrarySnapshot,
+  saveOfflinePlaylistDetail,
+} from '../utils/audioCache';
 import { getDemoTracks, getInitialDemoHistory, getInitialDemoPlaylists } from '../utils/demoTracks';
+import { useOwnerAuth } from './OwnerAuthContext';
 
 export interface ToastMessage {
   id: number;
@@ -115,15 +121,43 @@ async function fetchAllTracks(): Promise<Track[]> {
   return all;
 }
 
+function computeStatsFromLocalData(
+  tracks: Track[],
+  playlists: Playlist[],
+  lastSyncAt: string | null = null
+): LibraryStats {
+  const artists = new Set(tracks.map((t) => t.artist));
+  const albums = new Set(tracks.map((t) => t.album));
+  return {
+    totalTracks: tracks.length,
+    totalFavorites: tracks.filter((t) => t.isFavorite).length,
+    totalPlaylists: playlists.length,
+    totalArtists: artists.size,
+    totalAlbums: albums.size,
+    totalSizeBytes: tracks.reduce((sum, t) => sum + (t.sizeBytes || 0), 0),
+    totalDurationMs: tracks.reduce((sum, t) => sum + (t.durationMs ?? 0), 0),
+    lastSyncAt,
+  };
+}
+
 const LibraryContext = createContext<LibraryContextValue | null>(null);
 
 export const LibraryProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { offlineMode, username: ownerUsername } = useOwnerAuth();
+  const offlineModeRef = useRef<boolean>(offlineMode);
+  const ownerUsernameRef = useRef<string | null>(ownerUsername);
+  offlineModeRef.current = offlineMode;
+  ownerUsernameRef.current = ownerUsername;
+
   const [authStatus, setAuthStatus] = useState<AuthStatus>(DEFAULT_AUTH_STATUS);
   const [syncStatus, setSyncStatus] = useState<SyncStatus>(DEFAULT_SYNC_STATUS);
   const [realTracks, setRealTracks] = useState<Track[]>([]);
   const realTracksRef = useRef<Track[]>([]);
   realTracksRef.current = realTracks;
   const [realPlaylists, setRealPlaylists] = useState<Playlist[]>([]);
+  const realPlaylistsRef = useRef<Playlist[]>([]);
+  realPlaylistsRef.current = realPlaylists;
+  const offlinePlaylistDetailsRef = useRef<Record<string, PlaylistDetail>>({});
   const [realHistory, setRealHistory] = useState<HistoryItem[]>([]);
   const [realStats, setRealStats] = useState<LibraryStats>(EMPTY_STATS);
   const [loading, setLoading] = useState<boolean>(true);
@@ -192,28 +226,43 @@ export const LibraryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, []);
 
   const refreshTracks = useCallback(async () => {
+    if (offlineModeRef.current) return;
     try {
       const [tracks, stats] = await Promise.all([fetchAllTracks(), api.getLibraryStats()]);
       setRealTracks(tracks);
       setRealStats(stats);
       setBackendOnline(true);
+      void saveOfflineLibrarySnapshot({
+        username: ownerUsernameRef.current,
+        tracks,
+        playlists: realPlaylistsRef.current,
+        savedAt: Date.now(),
+      });
     } catch {
       // Keep existing state if backend temporarily unreachable
     }
   }, []);
 
   const refreshPlaylists = useCallback(async () => {
+    if (offlineModeRef.current) return;
     try {
       const list = await api.getPlaylists();
       setRealPlaylists(list);
       setRealStats((prev) => ({ ...prev, totalPlaylists: list.length }));
       setPlaylistRevision((r) => r + 1);
+      void saveOfflineLibrarySnapshot({
+        username: ownerUsernameRef.current,
+        tracks: realTracksRef.current,
+        playlists: list,
+        savedAt: Date.now(),
+      });
     } catch {
       // Ignore transient errors
     }
   }, []);
 
   const refreshHistory = useCallback(async () => {
+    if (offlineModeRef.current) return;
     try {
       const items = await api.getHistory(50, true);
       setRealHistory(items);
@@ -222,9 +271,31 @@ export const LibraryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   }, []);
 
+  const hydrateFromOfflineSnapshot = useCallback(async (): Promise<boolean> => {
+    const snapshot = await loadOfflineLibrarySnapshot();
+    if (!snapshot) return false;
+    setRealTracks(snapshot.tracks);
+    setRealPlaylists(snapshot.playlists);
+    offlinePlaylistDetailsRef.current = snapshot.playlistDetails ?? {};
+    setRealStats(
+      computeStatsFromLocalData(
+        snapshot.tracks,
+        snapshot.playlists,
+        new Date(snapshot.savedAt).toISOString()
+      )
+    );
+    return true;
+  }, []);
+
   const refreshAll = useCallback(async () => {
     setLoading(true);
     try {
+      if (offlineModeRef.current || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+        await hydrateFromOfflineSnapshot();
+        setBackendOnline(false);
+        return;
+      }
+
       const [authRes, syncRes, tracksRes, playlistsRes, historyRes, statsRes] =
         await Promise.allSettled([
           api.getAuthStatus(),
@@ -236,6 +307,9 @@ export const LibraryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         ]);
 
       let anyOk = false;
+      let loadedTracks: Track[] | null = null;
+      let loadedPlaylists: Playlist[] | null = null;
+
       if (authRes.status === 'fulfilled') {
         setAuthStatus(authRes.value);
         anyOk = true;
@@ -246,10 +320,12 @@ export const LibraryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         anyOk = true;
       }
       if (tracksRes.status === 'fulfilled') {
+        loadedTracks = tracksRes.value;
         setRealTracks(tracksRes.value);
         anyOk = true;
       }
       if (playlistsRes.status === 'fulfilled') {
+        loadedPlaylists = playlistsRes.value;
         setRealPlaylists(playlistsRes.value);
         anyOk = true;
       }
@@ -262,14 +338,38 @@ export const LibraryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         anyOk = true;
       }
       setBackendOnline(anyOk);
+
+      if (anyOk && (loadedTracks !== null || loadedPlaylists !== null)) {
+        void saveOfflineLibrarySnapshot({
+          username: ownerUsernameRef.current,
+          tracks: loadedTracks ?? realTracksRef.current,
+          playlists: loadedPlaylists ?? realPlaylistsRef.current,
+          savedAt: Date.now(),
+        });
+      } else if (!anyOk && realTracksRef.current.length === 0) {
+        await hydrateFromOfflineSnapshot();
+      }
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [hydrateFromOfflineSnapshot]);
 
+  const prevOfflineModeRef = useRef<boolean>(offlineMode);
   useEffect(() => {
     void refreshAll();
   }, [refreshAll]);
+
+  // Hydrate offline snapshot when entering offlineMode, and refresh server data when connectivity returns
+  useEffect(() => {
+    const wasOffline = prevOfflineModeRef.current;
+    prevOfflineModeRef.current = offlineMode;
+
+    if (offlineMode && realTracksRef.current.length === 0) {
+      void hydrateFromOfflineSnapshot();
+    } else if (wasOffline && !offlineMode) {
+      void refreshAll();
+    }
+  }, [offlineMode, hydrateFromOfflineSnapshot, refreshAll]);
 
   // Poll sync status while syncing
   useEffect(() => {
@@ -311,6 +411,10 @@ export const LibraryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, [syncStatus.status, refreshTracks, refreshPlaylists, refreshHistory, showToast]);
 
   const startSync = useCallback(async () => {
+    if (offlineModeRef.current) {
+      showToast('Estás sin conexión. Conéctate a internet para sincronizar Google Drive.', 'info');
+      return;
+    }
     if (demoMode) {
       showToast('Estás en Modo Demo. Desactívalo para sincronizar tu Google Drive.', 'info');
       return;
@@ -462,6 +566,11 @@ export const LibraryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         return null;
       }
 
+      if (offlineModeRef.current) {
+        showToast('Esta acción requiere conexión a internet.', 'info');
+        return null;
+      }
+
       try {
         const existing = realTracksRef.current.find((t) => t.id === trackId);
         const updated = await api.toggleFavorite(trackId, nextValue);
@@ -529,6 +638,11 @@ export const LibraryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         return;
       }
 
+      if (offlineModeRef.current || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+        // Silently skip play telemetry POST while offline
+        return;
+      }
+
       try {
         const res = await api.recordPlay(trackId, durationMs);
         setRealTracks((prev) =>
@@ -578,6 +692,11 @@ export const LibraryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         return created;
       }
 
+      if (offlineModeRef.current) {
+        showToast('Esta acción requiere conexión a internet.', 'info');
+        throw new ApiError(0, 'OFFLINE', 'Esta acción requiere conexión a internet.');
+      }
+
       const created = await api.createPlaylist(payload);
       await refreshPlaylists();
       showToast(`Playlist "${created.name}" creada.`, 'success');
@@ -614,6 +733,11 @@ export const LibraryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         return updated;
       }
 
+      if (offlineModeRef.current) {
+        showToast('Esta acción requiere conexión a internet.', 'info');
+        throw new ApiError(0, 'OFFLINE', 'Esta acción requiere conexión a internet.');
+      }
+
       const updated = await api.updatePlaylist(id, payload);
       await refreshPlaylists();
       showToast('Playlist actualizada.', 'success');
@@ -628,6 +752,11 @@ export const LibraryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         setDemoPlaylists((prev) => prev.filter((pl) => pl.id !== id));
         setPlaylistRevision((r) => r + 1);
         showToast('Playlist eliminada.', 'info');
+        return;
+      }
+
+      if (offlineModeRef.current) {
+        showToast('Esta acción requiere conexión a internet.', 'info');
         return;
       }
 
@@ -676,6 +805,11 @@ export const LibraryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         return;
       }
 
+      if (offlineModeRef.current) {
+        showToast('Esta acción requiere conexión a internet.', 'info');
+        return;
+      }
+
       await api.addTrackToPlaylist(playlistId, trackId);
       await refreshPlaylists();
       showToast('Añadida a la playlist.', 'success');
@@ -706,6 +840,11 @@ export const LibraryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         return;
       }
 
+      if (offlineModeRef.current) {
+        showToast('Esta acción requiere conexión a internet.', 'info');
+        return;
+      }
+
       await api.removeTrackFromPlaylist(playlistId, trackId);
       await refreshPlaylists();
       showToast('Canción quitada de la playlist.', 'info');
@@ -719,10 +858,23 @@ export const LibraryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         const found = demoPlaylists.find((pl) => pl.id === playlistId);
         return found ? { ...found } : null;
       }
-      try {
-        return await api.getPlaylist(playlistId);
-      } catch {
+      if (offlineModeRef.current || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+        const cachedDetail = offlinePlaylistDetailsRef.current[playlistId];
+        if (cachedDetail) return cachedDetail;
+        const snapshot = await loadOfflineLibrarySnapshot();
+        if (snapshot?.playlistDetails?.[playlistId]) {
+          offlinePlaylistDetailsRef.current = snapshot.playlistDetails;
+          return snapshot.playlistDetails[playlistId];
+        }
         return null;
+      }
+      try {
+        const detail = await api.getPlaylist(playlistId);
+        offlinePlaylistDetailsRef.current[detail.id] = detail;
+        void saveOfflinePlaylistDetail(detail);
+        return detail;
+      } catch {
+        return offlinePlaylistDetailsRef.current[playlistId] ?? null;
       }
     },
     [demoMode, demoPlaylists]

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { NavLink } from 'react-router-dom';
 import {
   Clock,
+  Download,
   Heart,
   Home,
   Library,
@@ -14,6 +15,7 @@ import {
 } from 'lucide-react';
 import { useLibrary } from '../../context/LibraryContext';
 import { useOwnerAuth } from '../../context/OwnerAuthContext';
+import { usePwaInstall } from '../../hooks/usePwaInstall';
 import { getMonogram } from '../../utils/format';
 import { SaenzLogo } from '../Brand/SaenzLogo';
 
@@ -32,6 +34,7 @@ const NAV_ITEMS = [
 export const Sidebar: React.FC<SidebarProps> = ({ onCreatePlaylist }) => {
   const { authStatus, playlists, demoMode, setDemoMode, stats } = useLibrary();
   const ownerAuth = useOwnerAuth();
+  const { canInstall, isInstalled, promptInstall } = usePwaInstall();
   const [loggingOut, setLoggingOut] = useState(false);
 
   const handleOwnerLogout = async () => {
@@ -196,6 +199,20 @@ export const Sidebar: React.FC<SidebarProps> = ({ onCreatePlaylist }) => {
                 : 'Prueba el reproductor al instante antes de conectar Google Drive.'}
             </p>
           </div>
+        </div>
+      )}
+
+      {/* Compact PWA Install CTA */}
+      {canInstall && !isInstalled && (
+        <div className="border-t border-white/[0.08] px-3 pt-3">
+          <button
+            type="button"
+            onClick={() => void promptInstall()}
+            className="flex w-full items-center justify-center gap-2 rounded-xl border border-[#0066FF]/45 bg-[#0066FF]/15 px-3 py-2 text-xs font-semibold text-[#93C5FD] transition hover:bg-[#0066FF] hover:text-white"
+          >
+            <Download size={14} />
+            <span>Instalar App</span>
+          </button>
         </div>
       )}
 

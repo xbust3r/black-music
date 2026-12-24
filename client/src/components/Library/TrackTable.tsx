@@ -1,8 +1,15 @@
-import React from 'react';
-import { ArrowDown, ArrowUp, Clock3, Heart, Pause, Play, Zap } from 'lucide-react';
+import React, { useState } from 'react';
+import { ArrowDown, ArrowUp, Clock3, Download, Heart, Loader2, Pause, Play, Zap } from 'lucide-react';
 import { useLibrary } from '../../context/LibraryContext';
+import { useOwnerAuth } from '../../context/OwnerAuthContext';
 import { usePlayer } from '../../context/PlayerContext';
 import type { SortOrder, Track, TrackSortField } from '../../types/api';
+import {
+  fetchAndCacheTrack,
+  isAudioCacheEnabled,
+  MAX_SINGLE_TRACK_CACHE_BYTES,
+  setAudioCacheEnabled,
+} from '../../utils/audioCache';
 import { formatDuration, formatRelativeTime } from '../../utils/format';
 import { TrackArtwork } from '../Player/TrackArtwork';
 import { AddToPlaylistMenu } from './AddToPlaylistMenu';
@@ -32,8 +39,32 @@ export const TrackTable: React.FC<TrackTableProps> = ({
   emptyTitle = 'No hay pistas para mostrar',
   emptySubtitle = 'Sincroniza una carpeta de Google Drive o prueba el Modo Demo.',
 }) => {
-  const { toggleFavorite } = useLibrary();
+  const { toggleFavorite, showToast } = useLibrary();
+  const { offlineMode } = useOwnerAuth();
   const { currentTrack, isPlaying, cachedTrackIds, playTrack, togglePlay } = usePlayer();
+  const [downloadingIds, setDownloadingIds] = useState<Set<string>>(() => new Set());
+
+  const handleDownloadTrack = async (track: Track) => {
+    if (downloadingIds.has(track.id) || offlineMode) return;
+    if (!isAudioCacheEnabled()) {
+      setAudioCacheEnabled(true);
+    }
+    setDownloadingIds((prev) => new Set(prev).add(track.id));
+    try {
+      const res = await fetchAndCacheTrack(track);
+      if (res) {
+        showToast(`"${track.title}" guardada sin conexión.`, 'success');
+      } else {
+        showToast(`No se pudo guardar "${track.title}" en caché local.`, 'error');
+      }
+    } finally {
+      setDownloadingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(track.id);
+        return next;
+      });
+    }
+  };
 
   const renderSortIcon = (field: TrackSortField) => {
     if (!onSortChange || sortField !== field) return null;
@@ -107,6 +138,15 @@ export const TrackTable: React.FC<TrackTableProps> = ({
           const isActive = currentTrack?.id === track.id;
           const isRowPlaying = isActive && isPlaying;
           const isCached = !track.isDemo && cachedTrackIds.has(track.id);
+          const isDownloading = downloadingIds.has(track.id);
+          const canDownloadOffline =
+            !offlineMode &&
+            !isCached &&
+            !track.isDemo &&
+            !track.id.startsWith('demo-') &&
+            !track.streamUrl.startsWith('blob:') &&
+            (track.sizeBytes === 0 || track.sizeBytes <= MAX_SINGLE_TRACK_CACHE_BYTES);
+          const isUnavailableOffline = offlineMode && !isCached && !track.isDemo;
           const playedAt = playedAtMap?.[track.id];
 
           const handleRowPlay = () => {
@@ -123,7 +163,7 @@ export const TrackTable: React.FC<TrackTableProps> = ({
               onDoubleClick={handleRowPlay}
               className={`group grid grid-cols-[36px_minmax(0,1fr)_auto_36px] items-center gap-2.5 px-3 py-2.5 transition sm:grid-cols-[40px_minmax(0,2.2fr)_minmax(0,1.2fr)_88px_40px] sm:gap-3 sm:px-4 lg:grid-cols-[40px_minmax(0,2.2fr)_minmax(0,1.2fr)_minmax(100px,0.7fr)_96px_40px] ${
                 isActive ? 'bg-[#0066FF]/[0.14]' : 'hover:bg-[#121C36]/85'
-              }`}
+              } ${isUnavailableOffline ? 'opacity-45' : ''}`}
             >
               {/* Index / Play button */}
               <div className="flex items-center justify-center">
@@ -180,7 +220,7 @@ export const TrackTable: React.FC<TrackTableProps> = ({
                     >
                       {track.title}
                     </button>
-                    {isCached && (
+                    {isCached ? (
                       <span
                         title="En caché local (0 KB de tráfico)"
                         aria-label="En caché local"
@@ -188,7 +228,29 @@ export const TrackTable: React.FC<TrackTableProps> = ({
                       >
                         <Zap size={12} className="fill-[#00FF66]/25" />
                       </span>
-                    )}
+                    ) : canDownloadOffline ? (
+                      <button
+                        type="button"
+                        disabled={isDownloading}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleDownloadTrack(track);
+                        }}
+                        title="Descargar sin conexión"
+                        aria-label={`Descargar ${track.title} sin conexión`}
+                        className={`inline-flex shrink-0 items-center rounded p-0.5 transition ${
+                          isDownloading
+                            ? 'text-[#2B82FF]'
+                            : 'text-[#9CA3AF] hover:text-[#00FF66] sm:opacity-0 sm:group-hover:opacity-100'
+                        }`}
+                      >
+                        {isDownloading ? (
+                          <Loader2 size={12} className="animate-spin" />
+                        ) : (
+                          <Download size={12} />
+                        )}
+                      </button>
+                    ) : null}
                   </div>
                   <p className="truncate text-xs text-[#9CA3AF]">{track.artist}</p>
                 </div>

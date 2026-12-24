@@ -1,7 +1,8 @@
 import React, { useDeferredValue, useMemo, useState } from 'react';
 import { useOutletContext } from 'react-router-dom';
-import { ArrowDown, ArrowLeft, ArrowUp, Disc3, Play, Shuffle, User, X } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowUp, Disc3, Play, Shuffle, User, X, Zap } from 'lucide-react';
 import type { AppShellOutletContext } from '../components/Layout/AppShell';
+import { OfflineDownloadButton } from '../components/Library/OfflineDownloadButton';
 import { TrackTable } from '../components/Library/TrackTable';
 import { TrackArtwork } from '../components/Player/TrackArtwork';
 import { useLibrary } from '../context/LibraryContext';
@@ -9,7 +10,7 @@ import { usePlayer } from '../context/PlayerContext';
 import type { SortOrder, Track, TrackSortField } from '../types/api';
 import { formatTotalDuration } from '../utils/format';
 
-type FilterMode = 'all' | 'artist' | 'album';
+type FilterMode = 'all' | 'offline' | 'artist' | 'album';
 
 interface ArtistSummary {
   name: string;
@@ -32,7 +33,7 @@ interface AlbumSummary {
 export const LibraryPage: React.FC = () => {
   const { openNewPlaylistModal } = useOutletContext<AppShellOutletContext>();
   const { tracks, searchQuery, setSearchQuery } = useLibrary();
-  const { playList } = usePlayer();
+  const { playList, cachedTrackIds } = usePlayer();
 
   const [filterMode, setFilterMode] = useState<FilterMode>('all');
   const [selectedArtist, setSelectedArtist] = useState<string | null>(null);
@@ -168,10 +169,18 @@ export const LibraryPage: React.FC = () => {
   const isAlbumCatalogView = filterMode === 'album' && !activeAlbumSummary;
   const isCatalogView = isArtistCatalogView || isAlbumCatalogView;
 
+  const offlineCount = useMemo(
+    () => tracks.filter((t) => !t.isDemo && cachedTrackIds.has(t.id)).length,
+    [tracks, cachedTrackIds]
+  );
+
   const filteredTracks = useMemo(() => {
     if (isCatalogView) return [];
     const q = deferredSearchQuery.trim().toLowerCase();
     const list = tracks.filter((track) => {
+      if (filterMode === 'offline') {
+        if (track.isDemo || !cachedTrackIds.has(track.id)) return false;
+      }
       if (filterMode === 'artist' && selectedArtist) {
         if ((track.artist || 'Artista desconocido') !== selectedArtist) return false;
       }
@@ -209,6 +218,7 @@ export const LibraryPage: React.FC = () => {
     tracks,
     deferredSearchQuery,
     filterMode,
+    cachedTrackIds,
     selectedArtist,
     selectedAlbum,
     sortField,
@@ -281,6 +291,9 @@ export const LibraryPage: React.FC = () => {
               <Shuffle size={15} />
               <span>Aleatorio</span>
             </button>
+            {filterMode !== 'offline' && !activeArtistSummary && !activeAlbumSummary && (
+              <OfflineDownloadButton tracks={filteredTracks} />
+            )}
           </div>
         )}
       </div>
@@ -291,6 +304,10 @@ export const LibraryPage: React.FC = () => {
           {(
             [
               { id: 'all', label: 'Todas' },
+              {
+                id: 'offline',
+                label: `Sin conexión${offlineCount > 0 ? ` (${offlineCount})` : ''}`,
+              },
               { id: 'artist', label: 'Por Artista' },
               { id: 'album', label: 'Por Álbum' },
             ] as const
@@ -301,13 +318,16 @@ export const LibraryPage: React.FC = () => {
                 key={chip.id}
                 type="button"
                 onClick={() => handleSelectFilterMode(chip.id)}
-                className={`rounded-full px-4 py-1.5 text-xs font-semibold transition ${
+                className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold transition ${
                   active
-                    ? 'bg-[#0066FF] text-white shadow-glow'
+                    ? chip.id === 'offline'
+                      ? 'bg-[#00FF66] text-[#050811] shadow-glow-green'
+                      : 'bg-[#0066FF] text-white shadow-glow'
                     : 'border border-white/10 bg-[#0D1426] text-zinc-300 hover:border-[#0066FF]/50 hover:text-white'
                 }`}
               >
-                {chip.label}
+                {chip.id === 'offline' && <Zap size={12} />}
+                <span>{chip.label}</span>
               </button>
             );
           })}
@@ -567,6 +587,9 @@ export const LibraryPage: React.FC = () => {
                 {activeArtistSummary.trackCount === 1 ? 'canción' : 'canciones'} ·{' '}
                 {formatTotalDuration(activeArtistSummary.totalDurationMs)}
               </p>
+              <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5 sm:justify-start">
+                <OfflineDownloadButton tracks={activeArtistSummary.tracks} />
+              </div>
             </div>
           </div>
         </div>
@@ -618,12 +641,15 @@ export const LibraryPage: React.FC = () => {
                 <span>·</span>
                 <span>{formatTotalDuration(activeAlbumSummary.totalDurationMs)}</span>
               </div>
+              <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5 sm:justify-start">
+                <OfflineDownloadButton tracks={activeAlbumSummary.tracks} />
+              </div>
             </div>
           </div>
         </div>
       )}
 
-      {/* Track table — ONLY shown in "Todas" OR inside a selected Artist/Album */}
+      {/* Track table — ONLY shown in "Todas", "Sin conexión", OR inside a selected Artist/Album */}
       {!isCatalogView && (
         <TrackTable
           tracks={filteredTracks}
@@ -632,12 +658,18 @@ export const LibraryPage: React.FC = () => {
           onSortChange={handleSortChange}
           onOpenNewPlaylist={(track) => openNewPlaylistModal(track)}
           emptyTitle={
-            searchQuery.trim() ? 'Sin resultados para tu búsqueda' : 'Tu biblioteca está vacía'
+            filterMode === 'offline'
+              ? 'No tienes canciones guardadas sin conexión todavía'
+              : searchQuery.trim()
+                ? 'Sin resultados para tu búsqueda'
+                : 'Tu biblioteca está vacía'
           }
           emptySubtitle={
-            searchQuery.trim()
-              ? 'Prueba con otro término o limpia el filtro.'
-              : 'Conecta tu carpeta de Google Drive en Configuración o activa el Modo Demo en la barra lateral.'
+            filterMode === 'offline'
+              ? 'Pulsa "Guardar sin conexión" en cualquier álbum, artista o playlist, o reproduce tus canciones favoritas para guardarlas automáticamente.'
+              : searchQuery.trim()
+                ? 'Prueba con otro término o limpia el filtro.'
+                : 'Conecta tu carpeta de Google Drive en Configuración o activa el Modo Demo en la barra lateral.'
           }
         />
       )}

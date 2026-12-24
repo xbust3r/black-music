@@ -91,6 +91,10 @@ const EVENT_BADGE_MAP: Readonly<Record<string, EventBadgeStyle>> = {
     label: 'Sesiones cerradas',
     className: 'border-violet-500/35 bg-violet-500/10 text-violet-300',
   },
+  remember_token_invalid: {
+    label: 'Token de sesión inválido',
+    className: 'border-amber-500/35 bg-amber-500/10 text-amber-300',
+  },
   drive_connected: {
     label: 'Drive conectado',
     className: 'border-[#00FF66]/35 bg-[#00FF66]/10 text-[#00FF66]',

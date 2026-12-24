@@ -179,6 +179,7 @@ final class OAuthService
 
     /**
      * Atomically consumes a single-use OAuth state bound to owner_id and returns the PKCE code_verifier.
+     * Uses BEGIN IMMEDIATE + SELECT + DELETE + COMMIT for full SQLite 3.26+ compatibility on cPanel.
      */
     public function consumeState(string $state, int $ownerId): string
     {
@@ -186,14 +187,33 @@ final class OAuthService
             throw new HttpException(400, 'INVALID_OAUTH_STATE', 'Missing or invalid OAuth state parameter');
         }
 
-        // Atomic single-statement DELETE ... RETURNING prevents any concurrent replay race
-        $stmt = $this->pdo->prepare(
-            'DELETE FROM oauth_states
-             WHERE state = ?
-             RETURNING state, owner_id, code_verifier_enc, expires_at'
-        );
-        $stmt->execute([$state]);
-        $row = $stmt->fetch();
+        $this->pdo->exec('BEGIN IMMEDIATE');
+        $inTx = true;
+        try {
+            $select = $this->pdo->prepare(
+                'SELECT state, owner_id, code_verifier_enc, expires_at
+                 FROM oauth_states
+                 WHERE state = ?'
+            );
+            $select->execute([$state]);
+            $row = $select->fetch();
+
+            // Always delete immediately inside the write lock so state can NEVER be replayed
+            $del = $this->pdo->prepare('DELETE FROM oauth_states WHERE state = ?');
+            $del->execute([$state]);
+
+            $this->pdo->exec('COMMIT');
+            $inTx = false;
+        } catch (\Throwable $e) {
+            if ($inTx) {
+                try {
+                    $this->pdo->exec('ROLLBACK');
+                } catch (\Throwable) {
+                    // Ignore rollback error if transaction already closed
+                }
+            }
+            throw $e;
+        }
 
         if (!is_array($row)) {
             throw new HttpException(400, 'INVALID_OAUTH_STATE', 'Unknown or already used OAuth state');

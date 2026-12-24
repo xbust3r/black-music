@@ -1,7 +1,8 @@
 import React, { useEffect, useRef } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { CheckCircle2, CloudOff, Loader2, RefreshCw, Search, Sparkles, Square, X } from 'lucide-react';
+import { CheckCircle2, CloudOff, Loader2, RefreshCw, Search, Sparkles, Square, WifiOff, X } from 'lucide-react';
 import { useLibrary } from '../../context/LibraryContext';
+import { useOwnerAuth } from '../../context/OwnerAuthContext';
 import { FOCUS_SEARCH_EVENT } from '../../hooks/useKeyboardShortcuts';
 import { getMonogram } from '../../utils/format';
 
@@ -18,6 +19,7 @@ export const TopBar: React.FC = () => {
     cancellingSync,
   } = useLibrary();
 
+  const { offlineMode } = useOwnerAuth();
   const location = useLocation();
   const navigate = useNavigate();
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -76,55 +78,64 @@ export const TopBar: React.FC = () => {
 
       {/* Right status pills */}
       <div className="flex items-center gap-3">
-        {!backendOnline && !demoMode && (
-          <div className="hidden items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-amber-300 sm:flex">
-            <CloudOff size={13} />
-            <span>Servidor desconectado</span>
+        {offlineMode ? (
+          <div className="flex items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 text-xs font-semibold text-amber-200">
+            <WifiOff size={13} className="text-amber-300" />
+            <span>Sin conexión · Modo Offline</span>
           </div>
-        )}
+        ) : (
+          <>
+            {!backendOnline && !demoMode && (
+              <div className="hidden items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-amber-300 sm:flex">
+                <CloudOff size={13} />
+                <span>Servidor desconectado</span>
+              </div>
+            )}
 
-        {demoMode ? (
-          <div className="flex items-center gap-1.5 rounded-full border border-[#00FF66]/35 bg-[#00FF66]/10 px-3 py-1.5 text-xs font-semibold text-[#00FF66]">
-            <Sparkles size={13} />
-            <span>Modo Demo Activo</span>
-          </div>
-        ) : isSyncing ? (
-          <div className="flex items-center gap-1.5">
-            <div className="flex items-center gap-2 rounded-full border border-[#0066FF]/40 bg-[#0066FF]/15 px-3 py-1.5 text-xs font-medium text-[#93C5FD]">
-              <Loader2 size={14} className="animate-spin text-[#0066FF]" />
-              <span className="hidden sm:inline">
-                Sincronizando · {syncStatus.filesFound} pistas ({syncStatus.foldersScanned} carpetas)
-              </span>
-              <span className="sm:hidden">{syncStatus.filesFound}</span>
-            </div>
-            <button
-              type="button"
-              disabled={cancellingSync}
-              onClick={() => void cancelSync()}
-              title="Detener sincronización"
-              className="flex items-center gap-1.5 rounded-full border border-rose-500/40 bg-rose-500/15 px-3 py-1.5 text-xs font-semibold text-rose-200 transition hover:bg-rose-500/25 disabled:opacity-50"
-            >
-              {cancellingSync ? (
-                <Loader2 size={12} className="animate-spin" />
-              ) : (
-                <Square size={11} className="fill-current" />
-              )}
-              <span>Detener</span>
-            </button>
-          </div>
-        ) : canSync ? (
-          <button
-            type="button"
-            onClick={() => void startSync()}
-            className="flex items-center gap-2 rounded-full border border-white/10 bg-[#0D1426] px-3.5 py-1.5 text-xs font-medium text-[#F3F4F6] transition hover:border-[#0066FF]/60 hover:bg-[#121C36] hover:text-white"
-            title={`Sincronizar carpeta: ${authStatus.selectedFolder?.name ?? ''}`}
-          >
-            <RefreshCw size={13} className="text-[#2B82FF]" />
-            <span className="hidden sm:inline">
-              {syncStatus.status === 'cancelled' ? 'Volver a sincronizar' : 'Sincronizar'}
-            </span>
-          </button>
-        ) : null}
+            {demoMode ? (
+              <div className="flex items-center gap-1.5 rounded-full border border-[#00FF66]/35 bg-[#00FF66]/10 px-3 py-1.5 text-xs font-semibold text-[#00FF66]">
+                <Sparkles size={13} />
+                <span>Modo Demo Activo</span>
+              </div>
+            ) : isSyncing ? (
+              <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-2 rounded-full border border-[#0066FF]/40 bg-[#0066FF]/15 px-3 py-1.5 text-xs font-medium text-[#93C5FD]">
+                  <Loader2 size={14} className="animate-spin text-[#0066FF]" />
+                  <span className="hidden sm:inline">
+                    Sincronizando · {syncStatus.filesFound} pistas ({syncStatus.foldersScanned} carpetas)
+                  </span>
+                  <span className="sm:hidden">{syncStatus.filesFound}</span>
+                </div>
+                <button
+                  type="button"
+                  disabled={cancellingSync}
+                  onClick={() => void cancelSync()}
+                  title="Detener sincronización"
+                  className="flex items-center gap-1.5 rounded-full border border-rose-500/40 bg-rose-500/15 px-3 py-1.5 text-xs font-semibold text-rose-200 transition hover:bg-rose-500/25 disabled:opacity-50"
+                >
+                  {cancellingSync ? (
+                    <Loader2 size={12} className="animate-spin" />
+                  ) : (
+                    <Square size={11} className="fill-current" />
+                  )}
+                  <span>Detener</span>
+                </button>
+              </div>
+            ) : canSync ? (
+              <button
+                type="button"
+                onClick={() => void startSync()}
+                className="flex items-center gap-2 rounded-full border border-white/10 bg-[#0D1426] px-3.5 py-1.5 text-xs font-medium text-[#F3F4F6] transition hover:border-[#0066FF]/60 hover:bg-[#121C36] hover:text-white"
+                title={`Sincronizar carpeta: ${authStatus.selectedFolder?.name ?? ''}`}
+              >
+                <RefreshCw size={13} className="text-[#2B82FF]" />
+                <span className="hidden sm:inline">
+                  {syncStatus.status === 'cancelled' ? 'Volver a sincronizar' : 'Sincronizar'}
+                </span>
+              </button>
+            ) : null}
+          </>
+        )}
 
         {/* User badge (local monogram — zero external images) */}
         {authStatus.authenticated && authStatus.user ? (

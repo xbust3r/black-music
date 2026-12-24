@@ -31,6 +31,7 @@ export const OwnerAuthGate: React.FC = () => {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [rememberMe, setRememberMe] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [retryingConnection, setRetryingConnection] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -105,9 +106,9 @@ export const OwnerAuthGate: React.FC = () => {
     setSubmitting(true);
     try {
       if (setupRequired) {
-        await setup(trimmedUsername, submittedPassword);
+        await setup(trimmedUsername, submittedPassword, rememberMe);
       } else {
-        await login(trimmedUsername, submittedPassword);
+        await login(trimmedUsername, submittedPassword, rememberMe);
       }
     } catch (err) {
       if (err instanceof ApiError) {
@@ -346,6 +347,31 @@ export const OwnerAuthGate: React.FC = () => {
                   </div>
                 </div>
               )}
+
+              {/* Remember Me (30 days) checkbox */}
+              <label
+                htmlFor="owner-remember-me"
+                className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-white/[0.06] bg-[#050811]/70 px-3.5 py-2.5 text-xs text-zinc-300 transition hover:border-[#0066FF]/40"
+              >
+                <input
+                  id="owner-remember-me"
+                  name="rememberMe"
+                  type="checkbox"
+                  checked={rememberMe}
+                  disabled={submitting || isLockedOut}
+                  onChange={(e) => setRememberMe(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 shrink-0 rounded border-white/20 bg-[#121C36] accent-[#0066FF] focus:ring-[#0066FF]"
+                />
+                <span className="leading-snug">
+                  <span className="font-medium text-white">
+                    Recordar sesión en este dispositivo (30 días)
+                  </span>
+                  <span className="mt-0.5 block text-[11px] text-[#9CA3AF]">
+                    Ideal para tu teléfono u ordenador personal y escuchar tus canciones guardadas
+                    sin conexión.
+                  </span>
+                </span>
+              </label>
 
               {/* Submit button */}
               <button

@@ -18,7 +18,11 @@ final class OwnerAuthController
 
     public function status(Request $request): Response
     {
-        $status = $this->ownerAuth->getStatus($request->isHttps);
+        $status = $this->ownerAuth->getStatus(
+            $request->isHttps,
+            $request->clientIp,
+            $request->header('user-agent') ?? ''
+        );
         $this->ownerAuth->releaseSessionLock();
         return Response::json($status);
     }
@@ -26,12 +30,20 @@ final class OwnerAuthController
     public function setup(Request $request): Response
     {
         $body = $request->json();
+        $rememberMe = false;
+        if (array_key_exists('rememberMe', $body)) {
+            if (!is_bool($body['rememberMe'])) {
+                throw new HttpException(400, 'INVALID_BODY', 'rememberMe must be a boolean');
+            }
+            $rememberMe = $body['rememberMe'];
+        }
         $status = $this->ownerAuth->setupOwner(
             $body['username'] ?? null,
             $body['password'] ?? null,
             $request->isHttps,
             $request->clientIp,
-            $request->header('user-agent') ?? ''
+            $request->header('user-agent') ?? '',
+            $rememberMe
         );
         $this->ownerAuth->releaseSessionLock();
         return Response::json($status, 201);
@@ -40,12 +52,20 @@ final class OwnerAuthController
     public function login(Request $request): Response
     {
         $body = $request->json();
+        $rememberMe = false;
+        if (array_key_exists('rememberMe', $body)) {
+            if (!is_bool($body['rememberMe'])) {
+                throw new HttpException(400, 'INVALID_BODY', 'rememberMe must be a boolean');
+            }
+            $rememberMe = $body['rememberMe'];
+        }
         $status = $this->ownerAuth->login(
             $body['username'] ?? null,
             $body['password'] ?? null,
             $request->clientIp,
             $request->isHttps,
-            $request->header('user-agent') ?? ''
+            $request->header('user-agent') ?? '',
+            $rememberMe
         );
         $this->ownerAuth->releaseSessionLock();
         return Response::json($status);

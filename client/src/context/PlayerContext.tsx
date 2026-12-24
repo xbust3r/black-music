@@ -18,6 +18,7 @@ import {
 } from '../utils/audioCache';
 import { isSafeStreamUrl } from '../utils/format';
 import { useLibrary } from './LibraryContext';
+import { useOwnerAuth } from './OwnerAuthContext';
 
 const PREF_VOLUME_KEY = 'bm_ui_volume';
 const PREF_SHUFFLE_KEY = 'bm_ui_shuffle';
@@ -194,6 +195,9 @@ const PlayerContext = createContext<PlayerContextValue | null>(null);
 export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { tracks: libraryTracks, loading: libraryLoading, demoMode, recordTrackPlay, showToast } =
     useLibrary();
+  const { offlineMode } = useOwnerAuth();
+  const offlineModeRef = useRef<boolean>(offlineMode);
+  offlineModeRef.current = offlineMode;
 
   // Dual A/B <audio> elements enable true near-gapless transitions + IndexedDB 1x-bandwidth pre-caching
   const audioARef = useRef<HTMLAudioElement | null>(null);
@@ -444,11 +448,18 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       preloadedTrackIdRef.current = candidate.id;
       standbyCacheHitBytesRef.current = 0;
 
+      const isDeviceOffline =
+        offlineModeRef.current || (typeof navigator !== 'undefined' && navigator.onLine === false);
+
       const canCacheCandidate =
         isAudioCacheEnabled() &&
         (candidate.sizeBytes === 0 || candidate.sizeBytes <= MAX_SINGLE_TRACK_CACHE_BYTES);
 
       if (!canCacheCandidate) {
+        if (isDeviceOffline) {
+          preloadedTrackIdRef.current = null;
+          return;
+        }
         standby.pause();
         standby.muted = true;
         standby.preload = 'auto';
@@ -467,6 +478,10 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         let wasCacheHit = Boolean(cached);
 
         if (!blobResult) {
+          if (offlineModeRef.current || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+            preloadedTrackIdRef.current = null;
+            return;
+          }
           blobResult = await fetchAndCacheTrack(candidate, abortController.signal);
           if (abortController.signal.aborted || playSessionRef.current !== preloadSessionId) return;
           wasCacheHit = false;
@@ -615,14 +630,21 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         return;
       }
 
+      const isDeviceOffline =
+        offlineModeRef.current || (typeof navigator !== 'undefined' && navigator.onLine === false);
+
       // 2. Determine cache eligibility BEFORE clearing standby preload so we can preserve an in-flight download
-      const isEligibleForCache =
+      const isRealTrack =
         !demoModeRef.current &&
         !track.isDemo &&
         !track.id.startsWith('demo-') &&
-        !track.streamUrl.startsWith('blob:') &&
-        isAudioCacheEnabled() &&
-        (track.sizeBytes === 0 || track.sizeBytes <= MAX_SINGLE_TRACK_CACHE_BYTES);
+        !track.streamUrl.startsWith('blob:');
+
+      const isEligibleForCache =
+        isRealTrack &&
+        (isDeviceOffline ||
+          (isAudioCacheEnabled() &&
+            (track.sizeBytes === 0 || track.sizeBytes <= MAX_SINGLE_TRACK_CACHE_BYTES)));
 
       let abortController: AbortController | null = null;
       let sharedDownloadPromise: Promise<CachedAudioResult | null> | null = null;
@@ -633,7 +655,11 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         loadAbortControllerRef.current = abortController;
 
         // Preserve any in-flight background preload for this exact track (ref-count 1 -> 2 -> 1)
-        if (preloadedTrackIdRef.current === track.id && isTrackDownloadInFlight(track.id)) {
+        if (
+          !isDeviceOffline &&
+          preloadedTrackIdRef.current === track.id &&
+          isTrackDownloadInFlight(track.id)
+        ) {
           sharedDownloadPromise = fetchAndCacheTrack(track, abortController.signal);
         }
       }
@@ -703,6 +729,21 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             startElementPlayback(blobUrl, true);
             return;
           }
+
+          // When offline and NOT cached in IndexedDB: show crisp message instead of hanging on /api/stream/
+          if (
+            offlineModeRef.current ||
+            (typeof navigator !== 'undefined' && navigator.onLine === false)
+          ) {
+            const msg =
+              'Esta canción no está guardada sin conexión. Activa internet o reproduce una canción marcada con el ícono verde.';
+            setIsBuffering(false);
+            setIsPlaying(false);
+            setPlayingFromLocalCache(false);
+            setAudioError(msg);
+            showToast(msg, 'info');
+            return;
+          }
         }
 
         // Cache miss (or joined in-flight preload): download ONCE via 2 MiB Range chunks, store in IndexedDB, play from Blob
@@ -734,6 +775,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       persistPlaybackSnapshot,
       revokeSlotBlobUrl,
       setSlotAudioSource,
+      showToast,
     ]
   );
 
@@ -817,6 +859,12 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setPlayingFromLocalCache(true);
         setSlotAudioSource(slot, blobUrl, true);
         activeAudio.load();
+      } else if (
+        offlineModeRef.current ||
+        (typeof navigator !== 'undefined' && navigator.onLine === false)
+      ) {
+        // Offline & not cached: leave <audio> src unset so no startup error fires; pressing Play delegates to loadAndPlay()
+        setPlayingFromLocalCache(false);
       } else {
         setPlayingFromLocalCache(false);
         setSlotAudioSource(slot, restoredTrack.streamUrl, false);
@@ -1364,8 +1412,10 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         const track = activeTrackRef.current;
         if (!track) return;
 
-        // Mid-playback session expiry recovery: verify if owner session expired (e.g., 24h idle timeout)
+        // Mid-playback session expiry recovery: verify if owner session expired (skip probe while offline)
         if (
+          !offlineModeRef.current &&
+          (typeof navigator === 'undefined' || navigator.onLine !== false) &&
           !demoModeRef.current &&
           !track.isDemo &&
           track.streamUrl.startsWith('/api/stream/') &&

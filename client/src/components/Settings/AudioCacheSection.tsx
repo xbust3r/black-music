@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Database, HardDrive, Loader2, ShieldCheck, Trash2, Zap } from 'lucide-react';
+import { CheckCircle2, Database, Download, HardDrive, Loader2, ShieldCheck, Smartphone, Trash2, Zap } from 'lucide-react';
 import { useLibrary } from '../../context/LibraryContext';
+import { usePwaInstall } from '../../hooks/usePwaInstall';
 import {
   AUDIO_CACHE_LIMIT_OPTIONS,
   clearAudioCache,
@@ -22,6 +23,7 @@ function formatLimitLabel(mb: AudioCacheMaxMb): string {
 
 export const AudioCacheSection: React.FC = () => {
   const { showToast } = useLibrary();
+  const { canInstall, isInstalled, isIos, promptInstall } = usePwaInstall();
 
   const [stats, setStats] = useState<AudioCacheStats>(() => ({
     count: 0,
@@ -75,7 +77,7 @@ export const AudioCacheSection: React.FC = () => {
     if (clearing) return;
     setClearing(true);
     try {
-      await clearAudioCache();
+      await clearAudioCache({ clearOfflineSnapshot: false });
       showToast('Caché local de audio vaciada correctamente.', 'success');
     } finally {
       setClearing(false);
@@ -226,6 +228,48 @@ export const AudioCacheSection: React.FC = () => {
           se borra automáticamente al cerrar sesión.
         </p>
       </div>
+
+      {/* PWA Install Card / iOS Safari Tip */}
+      {(canInstall || isInstalled || isIos) && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-[#050811] px-4 py-3.5">
+          <div className="flex items-start gap-2.5">
+            <Smartphone size={16} className="mt-0.5 shrink-0 text-[#2B82FF]" />
+            <div>
+              <p className="text-xs font-semibold text-white">App Instalable (PWA Offline)</p>
+              {isInstalled ? (
+                <p className="mt-0.5 text-[11px] text-[#00FF66]">
+                  Black Music ya está instalada como aplicación en este dispositivo.
+                </p>
+              ) : isIos ? (
+                <p className="mt-0.5 text-[11px] text-[#9CA3AF]">
+                  En iPhone/iPad: pulsa <span className="font-semibold text-zinc-200">Compartir</span>{' '}
+                  → <span className="font-semibold text-zinc-200">Añadir a pantalla de inicio</span>.
+                </p>
+              ) : (
+                <p className="mt-0.5 text-[11px] text-[#9CA3AF]">
+                  Instala Black Music en tu pantalla de inicio para abrir tu biblioteca sin conexión.
+                </p>
+              )}
+            </div>
+          </div>
+
+          {isInstalled ? (
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-[#00FF66]/35 bg-[#00FF66]/10 px-3 py-1 text-[11px] font-semibold text-[#00FF66]">
+              <CheckCircle2 size={12} />
+              <span>Instalada</span>
+            </span>
+          ) : canInstall ? (
+            <button
+              type="button"
+              onClick={() => void promptInstall()}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#0066FF] px-3.5 py-2 text-xs font-semibold text-white shadow-glow transition hover:bg-[#2B82FF]"
+            >
+              <Download size={13} />
+              <span>Instalar App</span>
+            </button>
+          ) : null}
+        </div>
+      )}
     </section>
   );
 };

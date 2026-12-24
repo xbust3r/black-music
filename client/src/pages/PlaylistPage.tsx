@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useOutletContext, useParams } from 'react-router-dom';
 import { Disc3, Loader2, Pencil, Play, Shuffle, Trash2 } from 'lucide-react';
 import type { AppShellOutletContext } from '../components/Layout/AppShell';
+import { OfflineDownloadButton } from '../components/Library/OfflineDownloadButton';
 import { TrackTable } from '../components/Library/TrackTable';
 import { PlaylistModal } from '../components/Playlists/PlaylistModal';
 import { useLibrary } from '../context/LibraryContext';
@@ -163,6 +164,7 @@ export const PlaylistPage: React.FC = () => {
                   <Shuffle size={15} />
                   <span>Aleatorio</span>
                 </button>
+                <OfflineDownloadButton tracks={tracks} />
               </>
             )}
           </div>

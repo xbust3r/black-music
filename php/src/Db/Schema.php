@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace BlackMusic\Db;
 
+use PDO;
+
 final class Schema
 {
     /**
@@ -107,6 +109,17 @@ final class Schema
                 created_at TEXT NOT NULL
             )
             SQL,
+            <<<'SQL'
+            CREATE TABLE IF NOT EXISTS remember_tokens (
+                selector TEXT PRIMARY KEY,
+                validator_hash TEXT NOT NULL,
+                owner_id INTEGER NOT NULL,
+                session_version INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL,
+                created_at TEXT NOT NULL,
+                rotated_at INTEGER DEFAULT NULL
+            )
+            SQL,
             'CREATE INDEX IF NOT EXISTS idx_tracks_available_title ON tracks(is_available, title)',
             'CREATE INDEX IF NOT EXISTS idx_tracks_artist ON tracks(artist)',
             'CREATE INDEX IF NOT EXISTS idx_tracks_album ON tracks(album)',
@@ -117,6 +130,26 @@ final class Schema
             'CREATE INDEX IF NOT EXISTS idx_oauth_states_expires_at ON oauth_states(expires_at)',
             'CREATE INDEX IF NOT EXISTS idx_auth_rate_limits_locked_until ON auth_rate_limits(locked_until)',
             'CREATE INDEX IF NOT EXISTS idx_security_events_created ON security_events(id DESC)',
+            'CREATE INDEX IF NOT EXISTS idx_remember_tokens_expires ON remember_tokens(expires_at)',
         ];
+    }
+
+    /**
+     * Idempotent incremental schema migrations for existing SQLite databases.
+     */
+    public static function migrate(PDO $pdo): void
+    {
+        $stmt = $pdo->query('PRAGMA table_info(remember_tokens)');
+        $columns = $stmt !== false ? $stmt->fetchAll() : [];
+        $hasRotatedAt = false;
+        foreach ($columns as $col) {
+            if (is_array($col) && (($col['name'] ?? '') === 'rotated_at')) {
+                $hasRotatedAt = true;
+                break;
+            }
+        }
+        if (!$hasRotatedAt) {
+            $pdo->exec('ALTER TABLE remember_tokens ADD COLUMN rotated_at INTEGER DEFAULT NULL');
+        }
     }
 }

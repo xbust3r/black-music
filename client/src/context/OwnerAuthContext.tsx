@@ -7,7 +7,7 @@ import {
   setOnOwnerAuthRequired,
 } from '../api/client';
 import type { OwnerStatus } from '../types/api';
-import { clearAudioCache } from '../utils/audioCache';
+import { clearAudioCache, loadOfflineLibrarySnapshot } from '../utils/audioCache';
 
 const PLAYBACK_STATE_STORAGE_KEY = 'bm_ui_playback_state';
 
@@ -24,12 +24,13 @@ interface OwnerAuthContextValue {
   ownerAuthEnabled: boolean;
   setupRequired: boolean;
   authenticated: boolean;
+  offlineMode: boolean;
   username: string | null;
   serverError: string | null;
   refreshOwnerStatus: () => Promise<void>;
   applyOwnerStatus: (status: OwnerStatus) => void;
-  setup: (username: string, password: string) => Promise<OwnerStatus>;
-  login: (username: string, password: string) => Promise<OwnerStatus>;
+  setup: (username: string, password: string, rememberMe?: boolean) => Promise<OwnerStatus>;
+  login: (username: string, password: string, rememberMe?: boolean) => Promise<OwnerStatus>;
   logout: () => Promise<void>;
 }
 
@@ -46,10 +47,16 @@ export const OwnerAuthProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [ownerAuthEnabled, setOwnerAuthEnabled] = useState<boolean>(true);
   const [setupRequired, setSetupRequired] = useState<boolean>(false);
   const [authenticated, setAuthenticated] = useState<boolean>(false);
+  const [offlineMode, setOfflineMode] = useState<boolean>(false);
   const [username, setUsername] = useState<string | null>(null);
   const [serverError, setServerError] = useState<string | null>(null);
 
   const mountedRef = useRef<boolean>(true);
+  const authenticatedRef = useRef<boolean>(authenticated);
+  const offlineModeRef = useRef<boolean>(offlineMode);
+  authenticatedRef.current = authenticated;
+  offlineModeRef.current = offlineMode;
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -61,6 +68,7 @@ export const OwnerAuthProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setOwnerAuthEnabled(true);
     setSetupRequired(Boolean(status.setupRequired));
     const isAuthed = Boolean(status.authenticated);
+    setOfflineMode(false);
     setAuthenticated(isAuthed);
     setUsername(isAuthed ? status.username : null);
     setCsrfToken(isAuthed ? status.csrfToken : null);
@@ -72,7 +80,10 @@ export const OwnerAuthProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   }, []);
 
   const refreshOwnerStatus = useCallback(async () => {
-    setLoading(true);
+    // Avoid flashing full loading splash when silently reconnecting from offlineMode
+    if (!offlineModeRef.current) {
+      setLoading(true);
+    }
     setServerError(null);
     try {
       const status = await api.getOwnerStatus();
@@ -90,23 +101,44 @@ export const OwnerAuthProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         clearCsrfToken();
         setOwnerAuthEnabled(false);
         setSetupRequired(false);
+        setOfflineMode(false);
         setAuthenticated(true);
         setUsername(null);
         setServerError(null);
-      } else {
-        // Fail closed on any non-loopback 404, non-JSON/Apache 404 (HTTP_404), or network/server error
-        clearCsrfToken();
-        setOwnerAuthEnabled(true);
-        setAuthenticated(false);
-        setUsername(null);
-        setServerError(
-          err instanceof ApiError && err.status === 404
-            ? 'No se encontró el endpoint de autenticación privada (/api/owner/status). Verifica la configuración de mod_rewrite y del servidor PHP.'
-            : err instanceof ApiError
-              ? err.message
-              : 'No se puede conectar con el servidor de Black Music. Verifica tu conexión e inténtalo de nuevo.'
-        );
+        return;
       }
+
+      // Strictly network error only (NEVER an HTTP ApiError like 401/403/500): check offline PWA snapshot
+      const isNetworkOfflineError = !(err instanceof ApiError);
+
+      if (isNetworkOfflineError) {
+        const snapshot = await loadOfflineLibrarySnapshot();
+        if (!mountedRef.current) return;
+        if (snapshot) {
+          clearCsrfToken();
+          setOwnerAuthEnabled(true);
+          setSetupRequired(false);
+          setOfflineMode(true);
+          setAuthenticated(true);
+          setUsername(snapshot.username);
+          setServerError(null);
+          return;
+        }
+      }
+
+      // Fail closed on any non-loopback 404, HTTP error, or network error without offline snapshot
+      clearCsrfToken();
+      setOwnerAuthEnabled(true);
+      setOfflineMode(false);
+      setAuthenticated(false);
+      setUsername(null);
+      setServerError(
+        err instanceof ApiError && err.status === 404
+          ? 'No se encontró el endpoint de autenticación privada (/api/owner/status). Verifica la configuración de mod_rewrite y del servidor PHP.'
+          : err instanceof ApiError
+            ? err.message
+            : 'No se puede conectar con el servidor de Black Music. Verifica tu conexión e inténtalo de nuevo.'
+      );
     } finally {
       if (mountedRef.current) {
         setLoading(false);
@@ -122,6 +154,7 @@ export const OwnerAuthProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       void clearAudioCache();
       if (!mountedRef.current) return;
       setOwnerAuthEnabled(true);
+      setOfflineMode(false);
       setAuthenticated(false);
       setUsername(null);
     });
@@ -130,13 +163,35 @@ export const OwnerAuthProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     };
   }, []);
 
+  // Automatically recover online session when connectivity returns, or enter offline mode cleanly when dropping offline
+  useEffect(() => {
+    const handleOnline = () => {
+      if (offlineModeRef.current) {
+        void refreshOwnerStatus();
+      }
+    };
+
+    const handleOffline = () => {
+      if (authenticatedRef.current) {
+        setOfflineMode(true);
+      }
+    };
+
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, [refreshOwnerStatus]);
+
   useEffect(() => {
     void refreshOwnerStatus();
   }, [refreshOwnerStatus]);
 
   const setup = useCallback(
-    async (nextUsername: string, password: string): Promise<OwnerStatus> => {
-      const status = await api.ownerSetup({ username: nextUsername, password });
+    async (nextUsername: string, password: string, rememberMe = true): Promise<OwnerStatus> => {
+      const status = await api.ownerSetup({ username: nextUsername, password, rememberMe });
       if (mountedRef.current) {
         applyOwnerStatus(status);
       }
@@ -146,8 +201,8 @@ export const OwnerAuthProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   );
 
   const login = useCallback(
-    async (nextUsername: string, password: string): Promise<OwnerStatus> => {
-      const status = await api.ownerLogin({ username: nextUsername, password });
+    async (nextUsername: string, password: string, rememberMe = true): Promise<OwnerStatus> => {
+      const status = await api.ownerLogin({ username: nextUsername, password, rememberMe });
       if (mountedRef.current) {
         applyOwnerStatus(status);
       }
@@ -159,14 +214,17 @@ export const OwnerAuthProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const logout = useCallback(async (): Promise<void> => {
     try {
       // Send POST /api/owner/logout while CSRF token is still loaded in memory
-      await api.ownerLogout();
+      if (!offlineModeRef.current) {
+        await api.ownerLogout();
+      }
     } catch {
-      // Always lock UI locally even if session already expired on the server
+      // Always lock UI locally even if session already expired or offline
     } finally {
       clearCsrfToken();
       clearSavedPlaybackState();
       void clearAudioCache();
       if (mountedRef.current) {
+        setOfflineMode(false);
         setAuthenticated(false);
         setUsername(null);
       }
@@ -179,6 +237,7 @@ export const OwnerAuthProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       ownerAuthEnabled,
       setupRequired,
       authenticated,
+      offlineMode,
       username,
       serverError,
       refreshOwnerStatus,
@@ -192,6 +251,7 @@ export const OwnerAuthProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       ownerAuthEnabled,
       setupRequired,
       authenticated,
+      offlineMode,
       username,
       serverError,
       refreshOwnerStatus,

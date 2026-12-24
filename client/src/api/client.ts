@@ -158,14 +158,22 @@ export const api = {
     return request<OwnerStatus>('/api/owner/status');
   },
 
-  ownerSetup(payload: { username: string; password: string }): Promise<OwnerStatus> {
+  ownerSetup(payload: {
+    username: string;
+    password: string;
+    rememberMe?: boolean;
+  }): Promise<OwnerStatus> {
     return request<OwnerStatus>('/api/owner/setup', {
       method: 'POST',
       body: payload,
     });
   },
 
-  ownerLogin(payload: { username: string; password: string }): Promise<OwnerStatus> {
+  ownerLogin(payload: {
+    username: string;
+    password: string;
+    rememberMe?: boolean;
+  }): Promise<OwnerStatus> {
     return request<OwnerStatus>('/api/owner/login', {
       method: 'POST',
       body: payload,
