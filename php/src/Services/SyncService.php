@@ -136,12 +136,98 @@ final class SyncService
     }
 
     /**
+     * Extracts album disc number and track number from a Drive filename and relative folder path.
+     * Supports prefixes like "01 - ", "01. ", "1) ", "(01) ", "1-03 - ", "Pista 02 - ", "Track 3",
+     * middle dash numbers like "Artist - 01 - Title", and disc folders like "Album/CD 2".
+     *
+     * @return array{trackNumber: ?int, discNumber: ?int}
+     */
+    public static function extractTrackPosition(string $fileName, string $folderPath = ''): array
+    {
+        $ext = (string) pathinfo($fileName, PATHINFO_EXTENSION);
+        $base = $ext !== '' ? substr($fileName, 0, -(strlen($ext) + 1)) : $fileName;
+        $base = trim($base);
+
+        $discNumber = null;
+        $trackNumber = null;
+
+        // 1. Check folder path for disc indicator (e.g. "Album/CD 2", "Album/Disco 1")
+        if ($folderPath !== '' && preg_match('/\b(?:cd|disc|disco)\s*0*([1-9]\d?)\b/i', $folderPath, $m) === 1) {
+            $discNumber = (int) $m[1];
+        }
+
+        if ($base === '') {
+            return ['trackNumber' => null, 'discNumber' => $discNumber];
+        }
+
+        // 2. Leading "CD2 - 03 - Title" or "Disc 1 - 02. Title"
+        if (preg_match('/^(?:cd|disc|disco)\s*0*([1-9]\d?)\s*[-._\s]+\s*(?:(?:track|pista)\s*)?0*(\d{1,3})(?:\s*[-._)]\s*|\s+|$)/i', $base, $m) === 1) {
+            $discNumber = (int) $m[1];
+            $trackNumber = (int) $m[2];
+            return ['trackNumber' => $trackNumber, 'discNumber' => $discNumber];
+        }
+
+        // 3. Leading "1-03 - Title", "2.05 Title", "1-01. Title" (disc 1..20, track 0..999)
+        if (preg_match('/^0*([1-9]|1\d|20)[-.]0*(\d{1,3})(?:\s*[-._)]\s*|\s+(?=\S)|$)/', $base, $m) === 1) {
+            $discNumber = (int) $m[1];
+            $trackNumber = (int) $m[2];
+            return ['trackNumber' => $trackNumber, 'discNumber' => $discNumber];
+        }
+
+        // 4. Leading labeled track: "Pista 1", "Track 02 - Title", "No. 3", "#04"
+        if (preg_match('/^(?:track|pista|no\.?|n°|nº|#)\s*0*(\d{1,3})(?:\s*[-._):]\s*|\s+|$)/i', $base, $m) === 1) {
+            $trackNumber = (int) $m[1];
+            return ['trackNumber' => $trackNumber, 'discNumber' => $discNumber];
+        }
+
+        // 5. Leading bracketed track: "(01) Title" or "[02] Title"
+        if (preg_match('/^[\[(]\s*0*(\d{1,3})\s*[\])](?:\s*[-._]?\s*|$)/', $base, $m) === 1) {
+            $trackNumber = (int) $m[1];
+            return ['trackNumber' => $trackNumber, 'discNumber' => $discNumber];
+        }
+
+        // 6. Leading track number with explicit punctuation separator: "01 - Title", "01. Title", "1) Title", "01_Title"
+        if (preg_match('/^0*(\d{1,3})\s*[-._)]\s*(?=\S)/', $base, $m) === 1) {
+            $trackNumber = (int) $m[1];
+            return ['trackNumber' => $trackNumber, 'discNumber' => $discNumber];
+        }
+
+        // 7. Leading 1–2 digit track number separated by space: "01 Title", "2 Title" (avoids 3-4 digit titles like "100 Años" or "1984")
+        if (preg_match('/^0*([0-9]{1,2})\s+(?=\S)/', $base, $m) === 1) {
+            $trackNumber = (int) $m[1];
+            return ['trackNumber' => $trackNumber, 'discNumber' => $discNumber];
+        }
+
+        // 8. Purely numeric filename: "01.mp3", "2.flac"
+        if (preg_match('/^0*(\d{1,3})$/', $base, $m) === 1) {
+            $trackNumber = (int) $m[1];
+            return ['trackNumber' => $trackNumber, 'discNumber' => $discNumber];
+        }
+
+        // 9. Middle dash-separated track number: "Artist - 01 - Title" or "Artist - Album - 02 - Title"
+        if (preg_match('/\s+-\s+(?:(?:track|pista)\s*)?0*(\d{1,3})(?:\s+-\s+|\s*\.\s*)/i', $base, $m) === 1) {
+            $trackNumber = (int) $m[1];
+            return ['trackNumber' => $trackNumber, 'discNumber' => $discNumber];
+        }
+
+        // 10. Labeled track anywhere in filename: "Canción (Pista 3)", "Song - Track 4"
+        if (preg_match('/(?:^|[\s(\[-])(?:track|pista)\s*0*(\d{1,3})(?:[\s)\]-]|$)/i', $base, $m) === 1) {
+            $trackNumber = (int) $m[1];
+            return ['trackNumber' => $trackNumber, 'discNumber' => $discNumber];
+        }
+
+        return ['trackNumber' => $trackNumber, 'discNumber' => $discNumber];
+    }
+
+    /**
      * Parses track metadata from Drive filename & relative folder path.
      *
-     * @return array{title: string, artist: string, album: string}
+     * @return array{title: string, artist: string, album: string, trackNumber: ?int, discNumber: ?int}
      */
     public static function parseTrackMetadata(string $fileName, string $folderPath): array
     {
+        $position = self::extractTrackPosition($fileName, $folderPath);
+
         $ext = (string) pathinfo($fileName, PATHINFO_EXTENSION);
         $base = $ext !== '' ? substr($fileName, 0, -(strlen($ext) + 1)) : $fileName;
         $base = trim($base);
@@ -149,8 +235,8 @@ final class SyncService
             $base = trim($fileName) !== '' ? trim($fileName) : 'Untitled Track';
         }
 
-        // Strip leading track numbers like "01 - ", "01. ", "1) ", or "01 "
-        $cleaned = trim((string) (preg_replace('/^\d{1,3}\s*(?:[-._)]\s*|\s+(?=\S))/', '', $base) ?? $base));
+        // Strip leading disc-track or track numbers like "1-03 - ", "01 - ", "01. ", "1) ", or "01 "
+        $cleaned = trim((string) (preg_replace('/^(?:(?:[1-9]|1\d|20)[-.])?\d{1,3}\s*(?:[-._)]\s*|\s+(?=\S))/', '', $base) ?? $base));
         if ($cleaned === '') {
             $cleaned = $base;
         }
@@ -196,6 +282,8 @@ final class SyncService
             'title' => mb_substr($title !== '' ? $title : 'Untitled Track', 0, 300, 'UTF-8'),
             'artist' => mb_substr($artist !== '' ? $artist : 'Unknown Artist', 0, 200, 'UTF-8'),
             'album' => mb_substr($album !== '' ? $album : 'Unknown Album', 0, 200, 'UTF-8'),
+            'trackNumber' => $position['trackNumber'],
+            'discNumber' => $position['discNumber'],
         ];
     }
 
@@ -360,18 +448,18 @@ final class SyncService
         $queue = [['folderId' => $folderId, 'folderPath' => '', 'depth' => 0, 'inheritedCoverId' => null]];
 
         $checkExistingStmt = $this->pdo->prepare(
-            'SELECT name, title, artist, album, mime_type, size_bytes, folder_id, folder_path, thumbnail_url, md5_checksum, drive_modified_time, is_available
+            'SELECT name, title, artist, album, track_number, disc_number, mime_type, size_bytes, folder_id, folder_path, thumbnail_url, md5_checksum, drive_modified_time, is_available
              FROM tracks
              WHERE id = ?'
         );
         $upsertStmt = $this->pdo->prepare(
             'INSERT INTO tracks (
-                id, name, title, artist, album, mime_type, size_bytes, duration_ms,
+                id, name, title, artist, album, track_number, disc_number, mime_type, size_bytes, duration_ms,
                 folder_id, folder_path, thumbnail_url, md5_checksum,
                 is_favorite, play_count, last_played_at, drive_modified_time,
                 is_available, created_at, updated_at
             ) VALUES (
-                ?, ?, ?, ?, ?, ?, ?, NULL,
+                ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL,
                 ?, ?, ?, ?,
                 0, 0, NULL, ?,
                 1, ?, ?
@@ -381,6 +469,8 @@ final class SyncService
                 title = excluded.title,
                 artist = excluded.artist,
                 album = excluded.album,
+                track_number = excluded.track_number,
+                disc_number = excluded.disc_number,
                 mime_type = excluded.mime_type,
                 size_bytes = excluded.size_bytes,
                 folder_id = excluded.folder_id,
@@ -684,18 +774,18 @@ final class SyncService
         }
 
         $checkExistingStmt = $this->pdo->prepare(
-            'SELECT name, title, artist, album, mime_type, size_bytes, folder_id, folder_path, thumbnail_url, md5_checksum, drive_modified_time, is_available
+            'SELECT name, title, artist, album, track_number, disc_number, mime_type, size_bytes, folder_id, folder_path, thumbnail_url, md5_checksum, drive_modified_time, is_available
              FROM tracks
              WHERE id = ?'
         );
         $upsertStmt = $this->pdo->prepare(
             'INSERT INTO tracks (
-                id, name, title, artist, album, mime_type, size_bytes, duration_ms,
+                id, name, title, artist, album, track_number, disc_number, mime_type, size_bytes, duration_ms,
                 folder_id, folder_path, thumbnail_url, md5_checksum,
                 is_favorite, play_count, last_played_at, drive_modified_time,
                 is_available, created_at, updated_at
             ) VALUES (
-                ?, ?, ?, ?, ?, ?, ?, NULL,
+                ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL,
                 ?, ?, ?, ?,
                 0, 0, NULL, ?,
                 1, ?, ?
@@ -705,6 +795,8 @@ final class SyncService
                 title = excluded.title,
                 artist = excluded.artist,
                 album = excluded.album,
+                track_number = excluded.track_number,
+                disc_number = excluded.disc_number,
                 mime_type = excluded.mime_type,
                 size_bytes = excluded.size_bytes,
                 folder_id = excluded.folder_id,
@@ -762,12 +854,16 @@ final class SyncService
             $existingThumb = $existing['thumbnail_url'] !== null ? (string) $existing['thumbnail_url'] : null;
             $existingMd5 = $existing['md5_checksum'] !== null ? (string) $existing['md5_checksum'] : null;
             $existingModTime = $existing['drive_modified_time'] !== null ? (string) $existing['drive_modified_time'] : null;
+            $existingTrackNum = $existing['track_number'] !== null ? (int) $existing['track_number'] : null;
+            $existingDiscNum = $existing['disc_number'] !== null ? (int) $existing['disc_number'] : null;
 
             $isUnchanged =
                 (string) $existing['name'] === $truncatedName &&
                 (string) $existing['title'] === $metadata['title'] &&
                 (string) $existing['artist'] === $metadata['artist'] &&
                 (string) $existing['album'] === $metadata['album'] &&
+                $existingTrackNum === $metadata['trackNumber'] &&
+                $existingDiscNum === $metadata['discNumber'] &&
                 (string) $existing['mime_type'] === $normalizedMime &&
                 (int) $existing['size_bytes'] === $sizeBytes &&
                 (string) $existing['folder_id'] === $folderId &&
@@ -789,6 +885,8 @@ final class SyncService
             $metadata['title'],
             $metadata['artist'],
             $metadata['album'],
+            $metadata['trackNumber'],
+            $metadata['discNumber'],
             $normalizedMime,
             $sizeBytes,
             $folderId,

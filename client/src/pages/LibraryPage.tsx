@@ -1,4 +1,4 @@
-import React, { useDeferredValue, useMemo, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { useOutletContext, useSearchParams } from 'react-router-dom';
 import { ArrowDown, ArrowLeft, ArrowUp, Disc3, Play, Shuffle, User, X, Zap } from 'lucide-react';
 import type { AppShellOutletContext } from '../components/Layout/AppShell';
@@ -9,6 +9,7 @@ import { useLibrary } from '../context/LibraryContext';
 import { usePlayer } from '../context/PlayerContext';
 import type { SortOrder, Track, TrackSortField } from '../types/api';
 import { formatTotalDuration } from '../utils/format';
+import { compareAlbumTracks } from '../utils/trackOrder';
 
 type FilterMode = 'all' | 'offline' | 'artist' | 'album';
 
@@ -42,10 +43,27 @@ export const LibraryPage: React.FC = () => {
   const selectedArtist = searchParams.get('artist');
   const selectedAlbum = searchParams.get('album');
 
-  const [sortField, setSortField] = useState<TrackSortField>('title');
+  const [sortField, setSortField] = useState<TrackSortField>(() =>
+    selectedAlbum ? 'trackNumber' : 'title'
+  );
   const [sortOrder, setSortOrder] = useState<SortOrder>('asc');
   const [catalogOrder, setCatalogOrder] = useState<SortOrder>('asc');
   const deferredSearchQuery = useDeferredValue(searchQuery);
+  const prevAlbumContextRef = useRef<boolean>(Boolean(selectedAlbum));
+
+  useEffect(() => {
+    const isAlbumNow = Boolean(selectedAlbum);
+    if (isAlbumNow !== prevAlbumContextRef.current) {
+      prevAlbumContextRef.current = isAlbumNow;
+      if (isAlbumNow) {
+        setSortField('trackNumber');
+        setSortOrder('asc');
+      } else {
+        setSortField((prev) => (prev === 'trackNumber' ? 'title' : prev));
+        setSortOrder('asc');
+      }
+    }
+  }, [selectedAlbum]);
 
   const navigateToMode = (mode: FilterMode) => {
     if (mode === 'all') {
@@ -150,7 +168,7 @@ export const LibraryPage: React.FC = () => {
         trackCount: info.tracks.length,
         totalDurationMs: info.totalDurationMs,
         coverTrack: info.coverTrack,
-        tracks: info.tracks,
+        tracks: [...info.tracks].sort((a, b) => compareAlbumTracks(a, b, 1)),
       }))
       .filter(
         (album) =>
@@ -178,15 +196,16 @@ export const LibraryPage: React.FC = () => {
     }
     if (matching.length === 0) return null;
 
-    const coverTrack = matching.find((t) => Boolean(t.artworkUrl)) ?? matching[0];
+    const orderedMatching = [...matching].sort((a, b) => compareAlbumTracks(a, b, 1));
+    const coverTrack = orderedMatching.find((t) => Boolean(t.artworkUrl)) ?? orderedMatching[0];
     return {
       name: selectedAlbum,
-      artist: selectedArtist || matching[0].artist || 'Artista desconocido',
+      artist: selectedArtist || orderedMatching[0].artist || 'Artista desconocido',
       fromArtist: filterMode === 'artist' && Boolean(selectedArtist),
-      trackCount: matching.length,
-      totalDurationMs: matching.reduce((acc, t) => acc + (t.durationMs ?? 0), 0),
+      trackCount: orderedMatching.length,
+      totalDurationMs: orderedMatching.reduce((acc, t) => acc + (t.durationMs ?? 0), 0),
       coverTrack,
-      tracks: matching,
+      tracks: orderedMatching,
     };
   }, [filterMode, selectedAlbum, selectedArtist, tracks]);
 
@@ -226,7 +245,7 @@ export const LibraryPage: React.FC = () => {
         trackCount: info.tracks.length,
         totalDurationMs: info.totalDurationMs,
         coverTrack: info.coverTrack,
-        tracks: info.tracks,
+        tracks: [...info.tracks].sort((a, b) => compareAlbumTracks(a, b, 1)),
       }))
       .sort((a, b) => a.name.localeCompare(b.name, 'es'));
 
@@ -274,10 +293,14 @@ export const LibraryPage: React.FC = () => {
     const dir = sortOrder === 'asc' ? 1 : -1;
     return [...list].sort((a, b) => {
       switch (sortField) {
+        case 'trackNumber':
+          return compareAlbumTracks(a, b, dir);
         case 'artist':
           return a.artist.localeCompare(b.artist, 'es') * dir;
-        case 'album':
-          return a.album.localeCompare(b.album, 'es') * dir;
+        case 'album': {
+          const albCmp = a.album.localeCompare(b.album, 'es') * dir;
+          return albCmp !== 0 ? albCmp : compareAlbumTracks(a, b, 1);
+        }
         case 'playCount':
           return (a.playCount - b.playCount) * dir;
         case 'recent': {
@@ -456,6 +479,7 @@ export const LibraryPage: React.FC = () => {
               onChange={(e) => handleSortChange(e.target.value as TrackSortField)}
               className="rounded-xl border border-white/10 bg-[#0D1426] px-3 py-1.5 text-xs font-medium text-zinc-200 outline-none focus:border-[#0066FF]"
             >
+              <option value="trackNumber">Nº de pista</option>
               <option value="title">Título</option>
               <option value="artist">Artista</option>
               <option value="album">Álbum</option>
@@ -819,6 +843,7 @@ export const LibraryPage: React.FC = () => {
           sortField={sortField}
           sortOrder={sortOrder}
           onSortChange={handleSortChange}
+          showTrackNumber={Boolean(activeAlbumSummary)}
           onSelectArtist={(artistName) => openArtistView(artistName)}
           onSelectAlbum={(albumName, artistName) =>
             openAlbumView(

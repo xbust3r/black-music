@@ -37,6 +37,8 @@ final class Schema
                 title TEXT NOT NULL,
                 artist TEXT NOT NULL,
                 album TEXT NOT NULL,
+                track_number INTEGER DEFAULT NULL,
+                disc_number INTEGER DEFAULT NULL,
                 mime_type TEXT NOT NULL,
                 size_bytes INTEGER NOT NULL DEFAULT 0,
                 duration_ms INTEGER,
@@ -150,6 +152,62 @@ final class Schema
         }
         if (!$hasRotatedAt) {
             $pdo->exec('ALTER TABLE remember_tokens ADD COLUMN rotated_at INTEGER DEFAULT NULL');
+        }
+
+        $trackStmt = $pdo->query('PRAGMA table_info(tracks)');
+        $trackCols = $trackStmt !== false ? $trackStmt->fetchAll() : [];
+        $hasTrackNumber = false;
+        $hasDiscNumber = false;
+        foreach ($trackCols as $col) {
+            if (!is_array($col)) {
+                continue;
+            }
+            $colName = (string) ($col['name'] ?? '');
+            if ($colName === 'track_number') {
+                $hasTrackNumber = true;
+            } elseif ($colName === 'disc_number') {
+                $hasDiscNumber = true;
+            }
+        }
+
+        $addedTrackOrderCols = false;
+        if (!$hasTrackNumber) {
+            $pdo->exec('ALTER TABLE tracks ADD COLUMN track_number INTEGER DEFAULT NULL');
+            $addedTrackOrderCols = true;
+        }
+        if (!$hasDiscNumber) {
+            $pdo->exec('ALTER TABLE tracks ADD COLUMN disc_number INTEGER DEFAULT NULL');
+            $addedTrackOrderCols = true;
+        }
+
+        $pdo->exec('CREATE INDEX IF NOT EXISTS idx_tracks_album_order ON tracks(album, disc_number, track_number)');
+
+        if ($addedTrackOrderCols) {
+            $rows = $pdo->query('SELECT id, name, folder_path FROM tracks')->fetchAll();
+            if ($rows !== []) {
+                $upd = $pdo->prepare('UPDATE tracks SET track_number = ?, disc_number = ? WHERE id = ?');
+                $pdo->beginTransaction();
+                try {
+                    foreach ($rows as $row) {
+                        if (!is_array($row)) {
+                            continue;
+                        }
+                        $pos = \BlackMusic\Services\SyncService::extractTrackPosition(
+                            (string) ($row['name'] ?? ''),
+                            (string) ($row['folder_path'] ?? '')
+                        );
+                        if ($pos['trackNumber'] !== null || $pos['discNumber'] !== null) {
+                            $upd->execute([$pos['trackNumber'], $pos['discNumber'], (string) $row['id']]);
+                        }
+                    }
+                    $pdo->commit();
+                } catch (\Throwable $e) {
+                    if ($pdo->inTransaction()) {
+                        $pdo->rollBack();
+                    }
+                    throw $e;
+                }
+            }
         }
     }
 }

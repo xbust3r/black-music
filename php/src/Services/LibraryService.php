@@ -32,17 +32,28 @@ final class LibraryService
     public static function mapTrackRow(array $row): array
     {
         $id = (string) $row['id'];
+        $name = (string) $row['name'];
+        $folderPath = (string) ($row['folder_path'] ?? '');
+        $trackNumber = isset($row['track_number']) && $row['track_number'] !== null ? (int) $row['track_number'] : null;
+        $discNumber = isset($row['disc_number']) && $row['disc_number'] !== null ? (int) $row['disc_number'] : null;
+        if ($trackNumber === null && $discNumber === null) {
+            $derived = SyncService::extractTrackPosition($name, $folderPath);
+            $trackNumber = $derived['trackNumber'];
+            $discNumber = $derived['discNumber'];
+        }
         return [
             'id' => $id,
-            'name' => (string) $row['name'],
+            'name' => $name,
             'title' => (string) $row['title'],
             'artist' => (string) $row['artist'],
             'album' => (string) $row['album'],
+            'trackNumber' => $trackNumber,
+            'discNumber' => $discNumber,
             'mimeType' => (string) $row['mime_type'],
             'sizeBytes' => (int) ($row['size_bytes'] ?? 0),
             'durationMs' => isset($row['duration_ms']) && $row['duration_ms'] !== null ? (int) $row['duration_ms'] : null,
             'folderId' => (string) $row['folder_id'],
-            'folderPath' => (string) ($row['folder_path'] ?? ''),
+            'folderPath' => $folderPath,
             'artworkUrl' => isset($row['thumbnail_url']) && is_string($row['thumbnail_url']) && $row['thumbnail_url'] !== ''
                 ? $row['thumbnail_url']
                 : null,
@@ -106,11 +117,17 @@ final class LibraryService
         $whereSql = implode(' AND ', $conditions);
 
         // Strict allowlist for ORDER BY column and direction
-        $sortKey = isset($query['sort']) && isset(self::SORT_COLUMN_MAP[$query['sort']])
-            ? $query['sort']
-            : 'title';
-        $orderCol = self::SORT_COLUMN_MAP[$sortKey];
+        $sortKey = isset($query['sort']) ? (string) $query['sort'] : 'title';
         $orderDir = isset($query['order']) && strtolower($query['order']) === 'desc' ? 'DESC' : 'ASC';
+
+        if ($sortKey === 'trackNumber') {
+            $orderBySql = $orderDir === 'DESC'
+                ? 'COALESCE(disc_number, 1) DESC, CASE WHEN track_number IS NULL THEN 1 ELSE 0 END ASC, track_number DESC, name COLLATE NOCASE DESC, id ASC'
+                : 'COALESCE(disc_number, 1) ASC, CASE WHEN track_number IS NULL THEN 1 ELSE 0 END ASC, track_number ASC, name COLLATE NOCASE ASC, id ASC';
+        } else {
+            $orderCol = self::SORT_COLUMN_MAP[$sortKey] ?? self::SORT_COLUMN_MAP['title'];
+            $orderBySql = "{$orderCol} {$orderDir}, id ASC";
+        }
 
         $limit = min(max(1, $query['limit'] ?? 200), 1000);
         $offset = max(0, $query['offset'] ?? 0);
@@ -120,7 +137,7 @@ final class LibraryService
         $total = (int) $countStmt->fetchColumn();
 
         $listStmt = $this->pdo->prepare(
-            "SELECT * FROM tracks WHERE {$whereSql} ORDER BY {$orderCol} {$orderDir}, id ASC LIMIT ? OFFSET ?"
+            "SELECT * FROM tracks WHERE {$whereSql} ORDER BY {$orderBySql} LIMIT ? OFFSET ?"
         );
         $listParams = array_merge($params, [$limit, $offset]);
         $listStmt->execute($listParams);

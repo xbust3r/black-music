@@ -71,6 +71,8 @@ export interface Track {
   title: string;
   artist: string;
   album: string;
+  trackNumber?: number | null;
+  discNumber?: number | null;
   mimeType: string;
   sizeBytes: number;
   durationMs: number | null;
@@ -127,7 +129,7 @@ export interface LibraryStats {
 
 export type RepeatMode = 'off' | 'all' | 'one';
 
-export type TrackSortField = 'title' | 'artist' | 'album' | 'playCount' | 'recent';
+export type TrackSortField = 'trackNumber' | 'title' | 'artist' | 'album' | 'playCount' | 'recent';
 
 export type SortOrder = 'asc' | 'desc';
 

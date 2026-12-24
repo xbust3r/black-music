@@ -415,11 +415,32 @@ final class ApiTest extends TestCase
         $this->assertSame('Daft Punk', $meta['artist']);
         $this->assertSame('Discovery', $meta['album']);
         $this->assertSame('Harder Better Faster Stronger', $meta['title']);
+        $this->assertSame(3, $meta['trackNumber']);
+        $this->assertSame(null, $meta['discNumber']);
 
         $metaFolder = SyncService::parseTrackMetadata('01. Intro.flac', 'Pink Floyd/The Wall');
         $this->assertSame('Pink Floyd', $metaFolder['artist']);
         $this->assertSame('The Wall', $metaFolder['album']);
         $this->assertSame('Intro', $metaFolder['title']);
+        $this->assertSame(1, $metaFolder['trackNumber']);
+
+        // Track & disc number extraction patterns
+        $posDiscTrack = SyncService::extractTrackPosition('2-05 - Cancion.mp3', 'Arbol/Guau!');
+        $this->assertSame(2, $posDiscTrack['discNumber']);
+        $this->assertSame(5, $posDiscTrack['trackNumber']);
+
+        $posPista = SyncService::extractTrackPosition('Pista 10 - Final.mp3', 'Arbol/Guau!/CD 2');
+        $this->assertSame(2, $posPista['discNumber']);
+        $this->assertSame(10, $posPista['trackNumber']);
+
+        $posMid = SyncService::extractTrackPosition('Arbol - 02 - El Fantasma.mp3', 'Arbol/Guau!');
+        $this->assertSame(2, $posMid['trackNumber']);
+
+        $posYear = SyncService::extractTrackPosition('1984.mp3', 'Van Halen/1984');
+        $this->assertSame(null, $posYear['trackNumber']);
+
+        $posHundred = SyncService::extractTrackPosition('100 Anos.mp3', 'Artist/Album');
+        $this->assertSame(null, $posHundred['trackNumber']);
 
         // Drive q escaping
         $this->assertSame("O\\'Brien\\\\Music", DriveService::escapeDriveQueryValue("O'Brien\\Music"));

@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ArrowDown, ArrowUp, Clock3, Download, Heart, Loader2, Pause, Play, Zap } from 'lucide-react';
+import { ArrowDown, ArrowUp, Clock3, Disc3, Download, Heart, Loader2, Pause, Play, Zap } from 'lucide-react';
 import { useLibrary } from '../../context/LibraryContext';
 import { useOwnerAuth } from '../../context/OwnerAuthContext';
 import { usePlayer } from '../../context/PlayerContext';
@@ -12,6 +12,7 @@ import {
   setAudioCacheEnabled,
 } from '../../utils/audioCache';
 import { formatDuration, formatRelativeTime } from '../../utils/format';
+import { getTrackPosition } from '../../utils/trackOrder';
 import { TrackArtwork } from '../Player/TrackArtwork';
 import { AddToPlaylistMenu } from './AddToPlaylistMenu';
 
@@ -21,6 +22,7 @@ interface TrackTableProps {
   sortOrder?: SortOrder;
   onSortChange?: (field: TrackSortField) => void;
   showPlays?: boolean;
+  showTrackNumber?: boolean;
   playedAtMap?: Record<string, string>;
   onRemoveFromPlaylist?: (trackId: string) => void;
   onOpenNewPlaylist?: (track: Track) => void;
@@ -36,6 +38,7 @@ export const TrackTable: React.FC<TrackTableProps> = ({
   sortOrder,
   onSortChange,
   showPlays = true,
+  showTrackNumber = false,
   playedAtMap,
   onRemoveFromPlaylist,
   onOpenNewPlaylist,
@@ -49,6 +52,19 @@ export const TrackTable: React.FC<TrackTableProps> = ({
   const { offlineMode } = useOwnerAuth();
   const { currentTrack, isPlaying, cachedTrackIds, playTrack, togglePlay } = usePlayer();
   const [downloadingIds, setDownloadingIds] = useState<Set<string>>(() => new Set());
+
+  const trackPositions = useMemo(
+    () => (showTrackNumber ? tracks.map((t) => getTrackPosition(t)) : []),
+    [showTrackNumber, tracks]
+  );
+
+  const hasMultipleDiscs = useMemo(() => {
+    if (!showTrackNumber || sortField !== 'trackNumber' || trackPositions.length === 0) {
+      return false;
+    }
+    const discs = new Set(trackPositions.map((p) => p.discNumber ?? 1));
+    return discs.size > 1;
+  }, [showTrackNumber, sortField, trackPositions]);
 
   const handleArtistClick = (artistName: string) => {
     const normalized = artistName || 'Artista desconocido';
@@ -117,7 +133,19 @@ export const TrackTable: React.FC<TrackTableProps> = ({
     <div className="overflow-visible rounded-2xl border border-white/[0.08] bg-[#0D1426]/75 backdrop-blur-sm">
       {/* Header row */}
       <div className="grid grid-cols-[36px_minmax(0,1fr)_auto_36px] items-center gap-2.5 border-b border-white/[0.08] px-3 py-3 text-[11px] font-semibold uppercase tracking-wider text-[#9CA3AF] sm:grid-cols-[40px_minmax(0,2.2fr)_minmax(0,1.2fr)_88px_40px] sm:gap-3 sm:px-4 lg:grid-cols-[40px_minmax(0,2.2fr)_minmax(0,1.2fr)_minmax(100px,0.7fr)_96px_40px]">
-        <span className="text-center">#</span>
+        {onSortChange && showTrackNumber ? (
+          <button
+            type="button"
+            onClick={() => onSortChange('trackNumber')}
+            title="Ordenar por número de pista"
+            className="flex items-center justify-center gap-0.5 transition hover:text-zinc-200"
+          >
+            <span>#</span>
+            {renderSortIcon('trackNumber')}
+          </button>
+        ) : (
+          <span className="text-center">#</span>
+        )}
 
         <button
           type="button"
@@ -177,6 +205,14 @@ export const TrackTable: React.FC<TrackTableProps> = ({
             (track.sizeBytes === 0 || track.sizeBytes <= MAX_SINGLE_TRACK_CACHE_BYTES);
           const isUnavailableOffline = offlineMode && !isCached && !track.isDemo;
           const playedAt = playedAtMap?.[track.id];
+          const trackPos = showTrackNumber ? trackPositions[idx] : undefined;
+          const displayNumber =
+            showTrackNumber && trackPos?.trackNumber !== null && trackPos?.trackNumber !== undefined
+              ? trackPos.trackNumber
+              : idx + 1;
+          const currentDisc = trackPos?.discNumber ?? 1;
+          const prevDisc = idx > 0 ? (trackPositions[idx - 1]?.discNumber ?? 1) : null;
+          const showDiscDivider = hasMultipleDiscs && (idx === 0 || currentDisc !== prevDisc);
 
           const handleRowPlay = () => {
             if (isActive) {
@@ -187,13 +223,19 @@ export const TrackTable: React.FC<TrackTableProps> = ({
           };
 
           return (
-            <div
-              key={`${track.id}-${idx}`}
-              onDoubleClick={handleRowPlay}
-              className={`group grid grid-cols-[36px_minmax(0,1fr)_auto_36px] items-center gap-2.5 px-3 py-2.5 transition sm:grid-cols-[40px_minmax(0,2.2fr)_minmax(0,1.2fr)_88px_40px] sm:gap-3 sm:px-4 lg:grid-cols-[40px_minmax(0,2.2fr)_minmax(0,1.2fr)_minmax(100px,0.7fr)_96px_40px] ${
-                isActive ? 'bg-[#0066FF]/[0.14]' : 'hover:bg-[#121C36]/85'
-              } ${isUnavailableOffline ? 'opacity-45' : ''}`}
-            >
+            <React.Fragment key={`${track.id}-${idx}`}>
+              {showDiscDivider && (
+                <div className="flex items-center gap-2 bg-[#050811]/55 px-4 py-2 text-[11px] font-semibold uppercase tracking-[0.16em] text-[#93C5FD]">
+                  <Disc3 size={13} className="text-[#2B82FF]" />
+                  <span>Disco {currentDisc}</span>
+                </div>
+              )}
+              <div
+                onDoubleClick={handleRowPlay}
+                className={`group grid grid-cols-[36px_minmax(0,1fr)_auto_36px] items-center gap-2.5 px-3 py-2.5 transition sm:grid-cols-[40px_minmax(0,2.2fr)_minmax(0,1.2fr)_88px_40px] sm:gap-3 sm:px-4 lg:grid-cols-[40px_minmax(0,2.2fr)_minmax(0,1.2fr)_minmax(100px,0.7fr)_96px_40px] ${
+                  isActive ? 'bg-[#0066FF]/[0.14]' : 'hover:bg-[#121C36]/85'
+                } ${isUnavailableOffline ? 'opacity-45' : ''}`}
+              >
               {/* Index / Play button */}
               <div className="flex items-center justify-center">
                 <button
@@ -218,7 +260,7 @@ export const TrackTable: React.FC<TrackTableProps> = ({
                           isActive ? 'text-[#2B82FF] font-semibold' : 'text-[#9CA3AF]'
                         }`}
                       >
-                        {idx + 1}
+                        {displayNumber}
                       </span>
                       <Play
                         size={15}
@@ -373,7 +415,8 @@ export const TrackTable: React.FC<TrackTableProps> = ({
                   onOpenNewPlaylist={onOpenNewPlaylist}
                 />
               </div>
-            </div>
+              </div>
+            </React.Fragment>
           );
         })}
       </div>
