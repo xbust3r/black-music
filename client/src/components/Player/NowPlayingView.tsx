@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   AlertCircle,
   ChevronDown,
@@ -32,6 +33,7 @@ interface NowPlayingViewProps {
 }
 
 export const NowPlayingView: React.FC<NowPlayingViewProps> = ({ open, onClose }) => {
+  const navigate = useNavigate();
   const { toggleFavorite } = useLibrary();
   const {
     currentTrack,
@@ -125,6 +127,23 @@ export const NowPlayingView: React.FC<NowPlayingViewProps> = ({ open, onClose })
     }
   };
 
+  const handleOpenArtist = () => {
+    const artistName = currentTrack.artist || 'Artista desconocido';
+    onClose();
+    navigate(`/library?mode=artist&artist=${encodeURIComponent(artistName)}`);
+  };
+
+  const handleOpenAlbum = () => {
+    const albumName = currentTrack.album || 'Sin álbum';
+    const artistName = currentTrack.artist || 'Artista desconocido';
+    const params = new URLSearchParams({ mode: 'album', album: albumName });
+    if (albumName === 'Sin álbum') {
+      params.set('artist', artistName);
+    }
+    onClose();
+    navigate(`/library?${params.toString()}`);
+  };
+
   return (
     <div
       role="dialog"
@@ -182,9 +201,14 @@ export const NowPlayingView: React.FC<NowPlayingViewProps> = ({ open, onClose })
               Reproduciendo ahora
             </p>
             {currentTrack.album && (
-              <p className="mt-0.5 max-w-[200px] truncate text-xs font-medium text-zinc-200 sm:max-w-xs">
+              <button
+                type="button"
+                onClick={handleOpenAlbum}
+                title={`Ir al álbum ${currentTrack.album}`}
+                className="mt-0.5 max-w-[200px] truncate text-xs font-medium text-zinc-200 transition hover:text-[#93C5FD] hover:underline sm:max-w-xs"
+              >
                 {currentTrack.album}
-              </p>
+              </button>
             )}
           </div>
 
@@ -277,10 +301,29 @@ export const NowPlayingView: React.FC<NowPlayingViewProps> = ({ open, onClose })
                       </span>
                     )}
                   </div>
-                  <p className="mt-1 truncate text-sm text-[#9CA3AF] sm:text-base">
-                    {currentTrack.artist}
-                    {currentTrack.album ? ` · ${currentTrack.album}` : ''}
-                  </p>
+                  <div className="mt-1 flex min-w-0 items-center gap-1.5 text-sm text-[#9CA3AF] sm:text-base">
+                    <button
+                      type="button"
+                      onClick={handleOpenArtist}
+                      title={`Ver artista ${currentTrack.artist || 'Artista desconocido'}`}
+                      className="truncate text-left transition hover:text-white hover:underline"
+                    >
+                      {currentTrack.artist || 'Artista desconocido'}
+                    </button>
+                    {currentTrack.album && (
+                      <>
+                        <span className="shrink-0">·</span>
+                        <button
+                          type="button"
+                          onClick={handleOpenAlbum}
+                          title={`Ver álbum ${currentTrack.album}`}
+                          className="truncate text-left transition hover:text-[#93C5FD] hover:underline"
+                        >
+                          {currentTrack.album}
+                        </button>
+                      </>
+                    )}
+                  </div>
                 </div>
 
                 <button

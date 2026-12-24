@@ -1,5 +1,5 @@
 import React, { useDeferredValue, useMemo, useState } from 'react';
-import { useOutletContext } from 'react-router-dom';
+import { useOutletContext, useSearchParams } from 'react-router-dom';
 import { ArrowDown, ArrowLeft, ArrowUp, Disc3, Play, Shuffle, User, X, Zap } from 'lucide-react';
 import type { AppShellOutletContext } from '../components/Layout/AppShell';
 import { OfflineDownloadButton } from '../components/Library/OfflineDownloadButton';
@@ -34,14 +34,43 @@ export const LibraryPage: React.FC = () => {
   const { openNewPlaylistModal } = useOutletContext<AppShellOutletContext>();
   const { tracks, searchQuery, setSearchQuery } = useLibrary();
   const { playList, cachedTrackIds } = usePlayer();
+  const [searchParams, setSearchParams] = useSearchParams();
 
-  const [filterMode, setFilterMode] = useState<FilterMode>('all');
-  const [selectedArtist, setSelectedArtist] = useState<string | null>(null);
-  const [selectedAlbum, setSelectedAlbum] = useState<string | null>(null);
+  const rawMode = searchParams.get('mode');
+  const filterMode: FilterMode =
+    rawMode === 'offline' || rawMode === 'artist' || rawMode === 'album' ? rawMode : 'all';
+  const selectedArtist = searchParams.get('artist');
+  const selectedAlbum = searchParams.get('album');
+
   const [sortField, setSortField] = useState<TrackSortField>('title');
   const [sortOrder, setSortOrder] = useState<SortOrder>('asc');
   const [catalogOrder, setCatalogOrder] = useState<SortOrder>('asc');
   const deferredSearchQuery = useDeferredValue(searchQuery);
+
+  const navigateToMode = (mode: FilterMode) => {
+    if (mode === 'all') {
+      setSearchParams({});
+      return;
+    }
+    setSearchParams({ mode });
+  };
+
+  const openArtistView = (artistName: string) => {
+    if (searchQuery) setSearchQuery('');
+    setSearchParams({ mode: 'artist', artist: artistName });
+  };
+
+  const openAlbumView = (albumName: string, artistContext?: string, keepArtistContext = false) => {
+    if (searchQuery) setSearchQuery('');
+    const params: Record<string, string> = {
+      mode: keepArtistContext && artistContext ? 'artist' : 'album',
+      album: albumName,
+    };
+    if (artistContext && (keepArtistContext || albumName === 'Sin álbum')) {
+      params.artist = artistContext;
+    }
+    setSearchParams(params);
+  };
 
   const artists = useMemo<ArtistSummary[]>(() => {
     const groups = new Map<
@@ -132,40 +161,88 @@ export const LibraryPage: React.FC = () => {
       .sort((a, b) => a.name.localeCompare(b.name, 'es') * dir);
   }, [tracks, deferredSearchQuery, catalogOrder]);
 
+  const activeAlbumSummary = useMemo(() => {
+    if (!selectedAlbum) return null;
+    if (filterMode !== 'album' && filterMode !== 'artist') return null;
+
+    let matching = tracks.filter((t) => {
+      if ((t.album || 'Sin álbum') !== selectedAlbum) return false;
+      if (selectedArtist) {
+        return (t.artist || 'Artista desconocido') === selectedArtist;
+      }
+      return true;
+    });
+
+    if (matching.length === 0 && selectedArtist) {
+      matching = tracks.filter((t) => (t.album || 'Sin álbum') === selectedAlbum);
+    }
+    if (matching.length === 0) return null;
+
+    const coverTrack = matching.find((t) => Boolean(t.artworkUrl)) ?? matching[0];
+    return {
+      name: selectedAlbum,
+      artist: selectedArtist || matching[0].artist || 'Artista desconocido',
+      fromArtist: filterMode === 'artist' && Boolean(selectedArtist),
+      trackCount: matching.length,
+      totalDurationMs: matching.reduce((acc, t) => acc + (t.durationMs ?? 0), 0),
+      coverTrack,
+      tracks: matching,
+    };
+  }, [filterMode, selectedAlbum, selectedArtist, tracks]);
+
   const activeArtistSummary = useMemo(() => {
-    if (filterMode !== 'artist' || !selectedArtist) return null;
+    if (filterMode !== 'artist' || !selectedArtist || activeAlbumSummary) return null;
     const matching = tracks.filter(
       (t) => (t.artist || 'Artista desconocido') === selectedArtist
     );
     if (matching.length === 0) return null;
-    const albumSet = new Set(matching.map((t) => t.album || 'Sin álbum'));
+
+    const albumGroups = new Map<
+      string,
+      { tracks: Track[]; totalDurationMs: number; coverTrack: Track }
+    >();
+    for (const track of matching) {
+      const albumName = track.album || 'Sin álbum';
+      const existing = albumGroups.get(albumName);
+      if (existing) {
+        existing.tracks.push(track);
+        existing.totalDurationMs += track.durationMs ?? 0;
+        if (!existing.coverTrack.artworkUrl && track.artworkUrl) {
+          existing.coverTrack = track;
+        }
+      } else {
+        albumGroups.set(albumName, {
+          tracks: [track],
+          totalDurationMs: track.durationMs ?? 0,
+          coverTrack: track,
+        });
+      }
+    }
+
+    const artistAlbums: AlbumSummary[] = Array.from(albumGroups.entries())
+      .map(([name, info]) => ({
+        name,
+        artist: selectedArtist,
+        trackCount: info.tracks.length,
+        totalDurationMs: info.totalDurationMs,
+        coverTrack: info.coverTrack,
+        tracks: info.tracks,
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name, 'es'));
+
     const coverTrack = matching.find((t) => Boolean(t.artworkUrl)) ?? matching[0];
     return {
       name: selectedArtist,
       trackCount: matching.length,
-      albumCount: albumSet.size,
+      albumCount: artistAlbums.length,
+      albums: artistAlbums,
       totalDurationMs: matching.reduce((acc, t) => acc + (t.durationMs ?? 0), 0),
       coverTrack,
       tracks: matching,
     };
-  }, [filterMode, selectedArtist, tracks]);
+  }, [filterMode, selectedArtist, activeAlbumSummary, tracks]);
 
-  const activeAlbumSummary = useMemo(() => {
-    if (filterMode !== 'album' || !selectedAlbum) return null;
-    const matching = tracks.filter((t) => (t.album || 'Sin álbum') === selectedAlbum);
-    if (matching.length === 0) return null;
-    const coverTrack = matching.find((t) => Boolean(t.artworkUrl)) ?? matching[0];
-    return {
-      name: selectedAlbum,
-      artist: matching[0].artist || 'Artista desconocido',
-      trackCount: matching.length,
-      totalDurationMs: matching.reduce((acc, t) => acc + (t.durationMs ?? 0), 0),
-      coverTrack,
-      tracks: matching,
-    };
-  }, [filterMode, selectedAlbum, tracks]);
-
-  const isArtistCatalogView = filterMode === 'artist' && !activeArtistSummary;
+  const isArtistCatalogView = filterMode === 'artist' && !activeArtistSummary && !activeAlbumSummary;
   const isAlbumCatalogView = filterMode === 'album' && !activeAlbumSummary;
   const isCatalogView = isArtistCatalogView || isAlbumCatalogView;
 
@@ -177,15 +254,15 @@ export const LibraryPage: React.FC = () => {
   const filteredTracks = useMemo(() => {
     if (isCatalogView) return [];
     const q = deferredSearchQuery.trim().toLowerCase();
-    const list = tracks.filter((track) => {
+    const baseTracks = activeAlbumSummary
+      ? activeAlbumSummary.tracks
+      : activeArtistSummary
+        ? activeArtistSummary.tracks
+        : tracks;
+
+    const list = baseTracks.filter((track) => {
       if (filterMode === 'offline') {
         if (track.isDemo || !cachedTrackIds.has(track.id)) return false;
-      }
-      if (filterMode === 'artist' && selectedArtist) {
-        if ((track.artist || 'Artista desconocido') !== selectedArtist) return false;
-      }
-      if (filterMode === 'album' && selectedAlbum) {
-        if ((track.album || 'Sin álbum') !== selectedAlbum) return false;
       }
       if (q) {
         const hay = `${track.title} ${track.artist} ${track.album} ${track.name}`.toLowerCase();
@@ -215,12 +292,12 @@ export const LibraryPage: React.FC = () => {
     });
   }, [
     isCatalogView,
+    activeAlbumSummary,
+    activeArtistSummary,
     tracks,
     deferredSearchQuery,
     filterMode,
     cachedTrackIds,
-    selectedArtist,
-    selectedAlbum,
     sortField,
     sortOrder,
   ]);
@@ -240,10 +317,8 @@ export const LibraryPage: React.FC = () => {
   };
 
   const handleSelectFilterMode = (mode: FilterMode) => {
-    setFilterMode(mode);
     // Always return to the catalog root when switching tabs or re-clicking active Artist/Album tab
-    setSelectedArtist(null);
-    setSelectedAlbum(null);
+    navigateToMode(mode);
   };
 
   return (
@@ -444,11 +519,11 @@ export const LibraryPage: React.FC = () => {
                   key={artist.name}
                   role="button"
                   tabIndex={0}
-                  onClick={() => setSelectedArtist(artist.name)}
+                  onClick={() => openArtistView(artist.name)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault();
-                      setSelectedArtist(artist.name);
+                      openArtistView(artist.name);
                     }
                   }}
                   className="group relative flex cursor-pointer flex-col items-center rounded-2xl border border-white/[0.08] bg-[#0D1426]/75 p-4 text-center transition hover:border-[#0066FF]/45 hover:bg-[#121C36]"
@@ -513,11 +588,11 @@ export const LibraryPage: React.FC = () => {
                   key={album.name}
                   role="button"
                   tabIndex={0}
-                  onClick={() => setSelectedAlbum(album.name)}
+                  onClick={() => openAlbumView(album.name)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault();
-                      setSelectedAlbum(album.name);
+                      openAlbumView(album.name);
                     }
                   }}
                   className="group relative flex cursor-pointer flex-col rounded-2xl border border-white/[0.08] bg-[#0D1426]/75 p-3.5 transition hover:border-[#0066FF]/45 hover:bg-[#121C36]"
@@ -554,12 +629,12 @@ export const LibraryPage: React.FC = () => {
         </>
       )}
 
-      {/* ARTIST DETAIL HEADER (when user clicked an artist) */}
+      {/* ARTIST DETAIL HEADER + DISCOGRAPHY (when user clicked an artist) */}
       {activeArtistSummary && (
-        <div className="space-y-4">
+        <div className="space-y-6">
           <button
             type="button"
-            onClick={() => setSelectedArtist(null)}
+            onClick={() => navigateToMode('artist')}
             className="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-[#0D1426] px-3 py-1.5 text-xs font-semibold text-zinc-200 transition hover:border-[#0066FF]/50 hover:bg-[#121C36] hover:text-white"
           >
             <ArrowLeft size={14} />
@@ -592,20 +667,112 @@ export const LibraryPage: React.FC = () => {
               </div>
             </div>
           </div>
+
+          {/* Artist Discography (Albums Grid) */}
+          {activeArtistSummary.albums.length > 0 && (
+            <section className="space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Disc3 size={17} className="text-[#2B82FF]" />
+                  <h3 className="text-base font-semibold tracking-tight text-white">
+                    Discografía
+                  </h3>
+                  <span className="rounded-full border border-white/10 bg-[#0D1426] px-2 py-0.5 text-[11px] font-medium text-[#9CA3AF]">
+                    {activeArtistSummary.albums.length}{' '}
+                    {activeArtistSummary.albums.length === 1 ? 'álbum' : 'álbumes'}
+                  </span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3.5 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+                {activeArtistSummary.albums.map((album) => (
+                  <div
+                    key={album.name}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => openAlbumView(album.name, activeArtistSummary.name, true)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        openAlbumView(album.name, activeArtistSummary.name, true);
+                      }
+                    }}
+                    className="group relative flex cursor-pointer flex-col rounded-2xl border border-white/[0.08] bg-[#0D1426]/75 p-3 transition hover:border-[#0066FF]/50 hover:bg-[#121C36]"
+                  >
+                    <div className="relative mb-2.5 aspect-square w-full">
+                      <TrackArtwork
+                        track={album.coverTrack}
+                        seed={`${album.artist}-${album.name}`}
+                        size="lg"
+                        className="!h-full !w-full !rounded-xl border border-white/10 shadow-lg"
+                      />
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          playList(album.tracks, 0);
+                        }}
+                        title={`Reproducir ${album.name}`}
+                        aria-label={`Reproducir ${album.name}`}
+                        className="absolute bottom-2 right-2 flex h-9 w-9 translate-y-1 items-center justify-center rounded-full bg-[#0066FF] text-white opacity-0 shadow-glow transition hover:scale-105 hover:bg-[#2B82FF] group-hover:translate-y-0 group-hover:opacity-100"
+                      >
+                        <Play size={15} className="ml-0.5 fill-current" />
+                      </button>
+                    </div>
+                    <p className="truncate text-sm font-semibold text-white group-hover:text-[#93C5FD]">
+                      {album.name}
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-[#9CA3AF]">
+                      {album.trackCount} {album.trackCount === 1 ? 'canción' : 'canciones'} ·{' '}
+                      {formatTotalDuration(album.totalDurationMs)}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
+          <div className="flex items-center justify-between pt-1">
+            <h3 className="text-base font-semibold tracking-tight text-white">
+              Todas las canciones
+            </h3>
+          </div>
         </div>
       )}
 
       {/* ALBUM DETAIL HEADER (when user clicked an album) */}
       {activeAlbumSummary && (
         <div className="space-y-4">
-          <button
-            type="button"
-            onClick={() => setSelectedAlbum(null)}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-[#0D1426] px-3 py-1.5 text-xs font-semibold text-zinc-200 transition hover:border-[#0066FF]/50 hover:bg-[#121C36] hover:text-white"
-          >
-            <ArrowLeft size={14} />
-            <span>Volver a Álbumes</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {activeAlbumSummary.fromArtist ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => openArtistView(activeAlbumSummary.artist)}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-[#0D1426] px-3 py-1.5 text-xs font-semibold text-zinc-200 transition hover:border-[#0066FF]/50 hover:bg-[#121C36] hover:text-white"
+                >
+                  <ArrowLeft size={14} />
+                  <span>Volver a {activeAlbumSummary.artist}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigateToMode('artist')}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-white/[0.07] bg-transparent px-2.5 py-1.5 text-xs font-medium text-[#9CA3AF] transition hover:border-white/15 hover:text-white"
+                >
+                  <span>Todos los artistas</span>
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => navigateToMode('album')}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-[#0D1426] px-3 py-1.5 text-xs font-semibold text-zinc-200 transition hover:border-[#0066FF]/50 hover:bg-[#121C36] hover:text-white"
+              >
+                <ArrowLeft size={14} />
+                <span>Volver a Álbumes</span>
+              </button>
+            )}
+          </div>
 
           <div className="flex flex-col items-center gap-5 rounded-2xl border border-white/[0.08] bg-gradient-to-br from-[#0066FF]/15 via-[#0D1426]/90 to-[#00FF66]/[0.06] p-6 text-center sm:flex-row sm:text-left">
             <TrackArtwork
@@ -624,11 +791,7 @@ export const LibraryPage: React.FC = () => {
               <div className="mt-1.5 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-xs text-[#9CA3AF] sm:justify-start">
                 <button
                   type="button"
-                  onClick={() => {
-                    setFilterMode('artist');
-                    setSelectedAlbum(null);
-                    setSelectedArtist(activeAlbumSummary.artist);
-                  }}
+                  onClick={() => openArtistView(activeAlbumSummary.artist)}
                   className="font-semibold text-white transition hover:text-[#2B82FF] hover:underline"
                 >
                   {activeAlbumSummary.artist}
@@ -656,6 +819,14 @@ export const LibraryPage: React.FC = () => {
           sortField={sortField}
           sortOrder={sortOrder}
           onSortChange={handleSortChange}
+          onSelectArtist={(artistName) => openArtistView(artistName)}
+          onSelectAlbum={(albumName, artistName) =>
+            openAlbumView(
+              albumName,
+              activeArtistSummary ? activeArtistSummary.name : artistName,
+              Boolean(activeArtistSummary)
+            )
+          }
           onOpenNewPlaylist={(track) => openNewPlaylistModal(track)}
           emptyTitle={
             filterMode === 'offline'

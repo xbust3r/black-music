@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { ArrowDown, ArrowUp, Clock3, Download, Heart, Loader2, Pause, Play, Zap } from 'lucide-react';
 import { useLibrary } from '../../context/LibraryContext';
 import { useOwnerAuth } from '../../context/OwnerAuthContext';
@@ -23,6 +24,8 @@ interface TrackTableProps {
   playedAtMap?: Record<string, string>;
   onRemoveFromPlaylist?: (trackId: string) => void;
   onOpenNewPlaylist?: (track: Track) => void;
+  onSelectArtist?: (artist: string) => void;
+  onSelectAlbum?: (album: string, artist: string) => void;
   emptyTitle?: string;
   emptySubtitle?: string;
 }
@@ -36,13 +39,39 @@ export const TrackTable: React.FC<TrackTableProps> = ({
   playedAtMap,
   onRemoveFromPlaylist,
   onOpenNewPlaylist,
+  onSelectArtist,
+  onSelectAlbum,
   emptyTitle = 'No hay pistas para mostrar',
   emptySubtitle = 'Sincroniza una carpeta de Google Drive o prueba el Modo Demo.',
 }) => {
+  const navigate = useNavigate();
   const { toggleFavorite, showToast } = useLibrary();
   const { offlineMode } = useOwnerAuth();
   const { currentTrack, isPlaying, cachedTrackIds, playTrack, togglePlay } = usePlayer();
   const [downloadingIds, setDownloadingIds] = useState<Set<string>>(() => new Set());
+
+  const handleArtistClick = (artistName: string) => {
+    const normalized = artistName || 'Artista desconocido';
+    if (onSelectArtist) {
+      onSelectArtist(normalized);
+      return;
+    }
+    navigate(`/library?mode=artist&artist=${encodeURIComponent(normalized)}`);
+  };
+
+  const handleAlbumClick = (albumName: string, artistName: string) => {
+    const normalizedAlbum = albumName || 'Sin álbum';
+    const normalizedArtist = artistName || 'Artista desconocido';
+    if (onSelectAlbum) {
+      onSelectAlbum(normalizedAlbum, normalizedArtist);
+      return;
+    }
+    const params = new URLSearchParams({ mode: 'album', album: normalizedAlbum });
+    if (normalizedAlbum === 'Sin álbum') {
+      params.set('artist', normalizedArtist);
+    }
+    navigate(`/library?${params.toString()}`);
+  };
 
   const handleDownloadTrack = async (track: Track) => {
     if (downloadingIds.has(track.id) || offlineMode) return;
@@ -252,13 +281,51 @@ export const TrackTable: React.FC<TrackTableProps> = ({
                       </button>
                     ) : null}
                   </div>
-                  <p className="truncate text-xs text-[#9CA3AF]">{track.artist}</p>
+                  <div className="flex min-w-0 items-center gap-1 text-xs text-[#9CA3AF]">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleArtistClick(track.artist);
+                      }}
+                      title={`Ver artista ${track.artist || 'Artista desconocido'}`}
+                      className="truncate text-left transition hover:text-white hover:underline"
+                    >
+                      {track.artist || 'Artista desconocido'}
+                    </button>
+                    {track.album && (
+                      <>
+                        <span className="shrink-0 sm:hidden">·</span>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleAlbumClick(track.album, track.artist);
+                          }}
+                          title={`Ver álbum ${track.album}`}
+                          className="truncate text-left transition hover:text-[#93C5FD] hover:underline sm:hidden"
+                        >
+                          {track.album}
+                        </button>
+                      </>
+                    )}
+                  </div>
                 </div>
               </div>
 
               {/* Album */}
               <div className="hidden min-w-0 sm:block">
-                <p className="truncate text-xs text-zinc-400">{track.album || 'Sin álbum'}</p>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleAlbumClick(track.album, track.artist);
+                  }}
+                  title={`Ver álbum ${track.album || 'Sin álbum'}`}
+                  className="block max-w-full truncate text-left text-xs text-zinc-400 transition hover:text-[#93C5FD] hover:underline"
+                >
+                  {track.album || 'Sin álbum'}
+                </button>
               </div>
 
               {/* Plays or PlayedAt */}
