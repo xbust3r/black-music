@@ -6,59 +6,71 @@ import {
   Disc3,
   HardDrive,
   Heart,
-  Library,
-  ListMusic,
   Play,
   Settings,
   Shuffle,
   Sparkles,
+  User,
 } from 'lucide-react';
 import { TrackArtwork } from '../components/Player/TrackArtwork';
 import { useLibrary } from '../context/LibraryContext';
 import { usePlayer } from '../context/PlayerContext';
+import { useViewportLayout } from '../hooks/useViewportLayout';
 import { formatDuration, formatRelativeTime, formatTotalDuration, getGreeting } from '../utils/format';
 
 export const HomePage: React.FC = () => {
   const { authStatus, tracks, history, playlists, stats, demoMode, setDemoMode } = useLibrary();
   const { currentTrack, isPlaying, playTrack, playList, togglePlay } = usePlayer();
+  const viewportLayout = useViewportLayout();
+  const isLandscapePhone = viewportLayout === 'mobile-landscape';
 
   const favoriteTracks = tracks.filter((t) => t.isFavorite).slice(0, 6);
   const recentItems = history.slice(0, 6);
   const needsSetup = !demoMode && (!authStatus.authenticated || !authStatus.selectedFolder);
 
   return (
-    <div className="mx-auto max-w-6xl space-y-8 pb-8">
+    <div className={`mx-auto max-w-6xl ${isLandscapePhone ? 'space-y-4 pb-4' : 'space-y-7 pb-8'}`}>
       {/* Hero Greeting */}
-      <section className="flex flex-wrap items-end justify-between gap-4">
+      <section className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <p className="text-xs font-semibold uppercase tracking-widest text-[#2B82FF]">
+          <p className="text-[11px] font-semibold uppercase tracking-widest text-[#2B82FF]">
             {demoMode ? 'Sesión de demostración local' : 'saenz.pe · Reproductor privado'}
           </p>
-          <h1 className="mt-1 text-3xl font-bold tracking-tight text-white">
+          <h1
+            className={`mt-1 font-bold tracking-tight text-white ${
+              isLandscapePhone ? 'text-xl' : 'text-2xl sm:text-3xl'
+            }`}
+          >
             {getGreeting()}
             {authStatus.user?.name ? `, ${authStatus.user.name.split(' ')[0]}` : ''}
           </h1>
-          <p className="mt-1 text-sm text-[#9CA3AF]">
-            Streaming directo desde tu Google Drive sin servidores externos ni telemetría.
-          </p>
+          {!isLandscapePhone && (
+            <p className="mt-1 text-sm text-[#9CA3AF]">
+              Streaming directo desde tu Google Drive sin servidores externos ni telemetría.
+            </p>
+          )}
         </div>
 
         {tracks.length > 0 && (
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={() => playList(tracks, 0)}
-              className="flex items-center gap-2 rounded-full bg-[#0066FF] px-5 py-2.5 text-sm font-semibold text-white shadow-glow transition hover:scale-[1.02] hover:bg-[#2B82FF] active:scale-95"
+              className={`flex items-center gap-2 rounded-full bg-[#0066FF] font-semibold text-white shadow-glow transition hover:scale-[1.02] hover:bg-[#2B82FF] active:scale-95 ${
+                isLandscapePhone ? 'px-4 py-1.5 text-xs' : 'px-5 py-2.5 text-sm'
+              }`}
             >
-              <Play size={16} className="fill-current" />
+              <Play size={isLandscapePhone ? 14 : 16} className="fill-current" />
               <span>Reproducir todo</span>
             </button>
             <button
               type="button"
               onClick={() => playList(tracks, 0, { shuffle: true })}
-              className="flex items-center gap-2 rounded-full border border-white/10 bg-[#0D1426] px-4 py-2.5 text-sm font-medium text-zinc-200 transition hover:border-[#0066FF]/50 hover:bg-[#121C36] hover:text-white"
+              className={`flex items-center gap-2 rounded-full border border-white/10 bg-[#0D1426] font-medium text-zinc-200 transition hover:border-[#0066FF]/50 hover:bg-[#121C36] hover:text-white ${
+                isLandscapePhone ? 'px-3.5 py-1.5 text-xs' : 'px-4 py-2.5 text-sm'
+              }`}
             >
-              <Shuffle size={15} />
+              <Shuffle size={isLandscapePhone ? 13 : 15} />
               <span>Aleatorio</span>
             </button>
           </div>
@@ -114,49 +126,79 @@ export const HomePage: React.FC = () => {
         </section>
       )}
 
-      {/* Library Stats Cards */}
-      <section className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-        <div className="rounded-2xl border border-white/[0.08] bg-[#0D1426]/80 p-4 backdrop-blur-sm">
+      {/* Apple Music / Spotify-inspired Direct Library Shortcuts */}
+      <section
+        className={`grid gap-3 ${
+          isLandscapePhone ? 'grid-cols-4' : 'grid-cols-2 lg:grid-cols-4'
+        }`}
+      >
+        <Link
+          to="/library?mode=artist"
+          className={`group rounded-2xl border border-white/[0.08] bg-[#0D1426]/80 backdrop-blur-sm transition hover:border-[#0066FF]/45 hover:bg-[#121C36] ${
+            isLandscapePhone ? 'p-3' : 'p-4'
+          }`}
+        >
           <div className="flex items-center justify-between text-[#9CA3AF]">
-            <span className="text-xs font-medium">Canciones</span>
-            <Library size={16} className="text-[#2B82FF]" />
+            <span className="text-xs font-medium group-hover:text-white">Artistas</span>
+            <User size={15} className="text-[#2B82FF]" />
           </div>
-          <p className="mt-2 font-mono text-2xl font-bold text-white">{stats.totalTracks}</p>
-          <p className="mt-1 text-xs text-[#9CA3AF]">
-            {stats.totalArtists} artistas · {stats.totalAlbums} álbumes
+          <p className={`mt-1.5 font-mono font-bold text-white ${isLandscapePhone ? 'text-xl' : 'text-2xl'}`}>
+            {stats.totalArtists}
           </p>
-        </div>
+          <p className="mt-0.5 truncate text-[11px] text-[#9CA3AF]">Explorar discografías</p>
+        </Link>
 
-        <div className="rounded-2xl border border-white/[0.08] bg-[#0D1426]/80 p-4 backdrop-blur-sm">
+        <Link
+          to="/library?mode=album"
+          className={`group rounded-2xl border border-white/[0.08] bg-[#0D1426]/80 backdrop-blur-sm transition hover:border-[#0066FF]/45 hover:bg-[#121C36] ${
+            isLandscapePhone ? 'p-3' : 'p-4'
+          }`}
+        >
           <div className="flex items-center justify-between text-[#9CA3AF]">
-            <span className="text-xs font-medium">Favoritos</span>
-            <Heart size={16} className="text-[#00FF66]" />
+            <span className="text-xs font-medium group-hover:text-white">Álbumes</span>
+            <Disc3 size={15} className="text-[#2A78B6]" />
           </div>
-          <p className="mt-2 font-mono text-2xl font-bold text-white">{stats.totalFavorites}</p>
-          <p className="mt-1 text-xs text-[#9CA3AF]">Pistas marcadas con corazón</p>
-        </div>
+          <p className={`mt-1.5 font-mono font-bold text-white ${isLandscapePhone ? 'text-xl' : 'text-2xl'}`}>
+            {stats.totalAlbums}
+          </p>
+          <p className="mt-0.5 truncate text-[11px] text-[#9CA3AF]">
+            {stats.totalTracks} canciones totales
+          </p>
+        </Link>
 
-        <div className="rounded-2xl border border-white/[0.08] bg-[#0D1426]/80 p-4 backdrop-blur-sm">
+        <Link
+          to="/favorites"
+          className={`group rounded-2xl border border-white/[0.08] bg-[#0D1426]/80 backdrop-blur-sm transition hover:border-[#00FF66]/40 hover:bg-[#121C36] ${
+            isLandscapePhone ? 'p-3' : 'p-4'
+          }`}
+        >
           <div className="flex items-center justify-between text-[#9CA3AF]">
-            <span className="text-xs font-medium">Playlists</span>
-            <ListMusic size={16} className="text-[#2A78B6]" />
+            <span className="text-xs font-medium group-hover:text-white">Favoritos</span>
+            <Heart size={15} className="text-[#00FF66]" />
           </div>
-          <p className="mt-2 font-mono text-2xl font-bold text-white">{stats.totalPlaylists}</p>
-          <p className="mt-1 text-xs text-[#9CA3AF]">Colecciones personalizadas</p>
-        </div>
+          <p className={`mt-1.5 font-mono font-bold text-white ${isLandscapePhone ? 'text-xl' : 'text-2xl'}`}>
+            {stats.totalFavorites}
+          </p>
+          <p className="mt-0.5 truncate text-[11px] text-[#9CA3AF]">Tus pistas favoritas</p>
+        </Link>
 
-        <div className="rounded-2xl border border-white/[0.08] bg-[#0D1426]/80 p-4 backdrop-blur-sm">
+        <Link
+          to="/recent"
+          className={`group rounded-2xl border border-white/[0.08] bg-[#0D1426]/80 backdrop-blur-sm transition hover:border-[#0066FF]/45 hover:bg-[#121C36] ${
+            isLandscapePhone ? 'p-3' : 'p-4'
+          }`}
+        >
           <div className="flex items-center justify-between text-[#9CA3AF]">
-            <span className="text-xs font-medium">Duración / Sync</span>
-            <Clock size={16} className="text-[#40AE71]" />
+            <span className="text-xs font-medium group-hover:text-white">Recientes</span>
+            <Clock size={15} className="text-[#40AE71]" />
           </div>
-          <p className="mt-2 font-mono text-2xl font-bold text-white">
+          <p className={`mt-1.5 font-mono font-bold text-white ${isLandscapePhone ? 'text-xl' : 'text-2xl'}`}>
             {formatTotalDuration(stats.totalDurationMs)}
           </p>
-          <p className="mt-1 truncate text-xs text-[#9CA3AF]">
+          <p className="mt-0.5 truncate text-[11px] text-[#9CA3AF]">
             Sync: {demoMode ? 'Local Demo' : formatRelativeTime(stats.lastSyncAt)}
           </p>
-        </div>
+        </Link>
       </section>
 
       {/* Recently Played Shelf */}

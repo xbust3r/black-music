@@ -1,14 +1,19 @@
 import React from 'react';
 import { ListMusic, Play, Trash2, X } from 'lucide-react';
 import { usePlayer } from '../../context/PlayerContext';
+import type { ViewportLayout } from '../../hooks/useViewportLayout';
 import { formatDuration } from '../../utils/format';
 import { TrackArtwork } from './TrackArtwork';
 
 interface QueueDrawerProps {
   fullHeight?: boolean;
+  layout?: ViewportLayout;
 }
 
-export const QueueDrawer: React.FC<QueueDrawerProps> = ({ fullHeight = false }) => {
+export const QueueDrawer: React.FC<QueueDrawerProps> = ({
+  fullHeight = false,
+  layout = 'desktop',
+}) => {
   const {
     queue,
     currentIndex,
@@ -27,11 +32,17 @@ export const QueueDrawer: React.FC<QueueDrawerProps> = ({ fullHeight = false }) 
     .map((track, idx) => ({ track, idx }))
     .filter(({ idx }) => idx > currentIndex);
 
+  const bottomClass = fullHeight
+    ? 'bottom-0 pb-[env(safe-area-inset-bottom)]'
+    : layout === 'desktop'
+      ? 'bottom-[88px]'
+      : layout === 'mobile-landscape'
+        ? 'bottom-[58px]'
+        : 'bottom-0 pb-[env(safe-area-inset-bottom)]';
+
   return (
     <div
-      className={`fixed inset-y-0 right-0 bottom-0 z-[60] flex w-full max-w-sm flex-col border-l border-white/[0.08] bg-[#0D1426]/95 pb-[env(safe-area-inset-bottom)] shadow-panel backdrop-blur-xl md:pb-0 ${
-        fullHeight ? '' : 'md:bottom-[88px]'
-      }`}
+      className={`fixed top-0 right-0 z-[60] flex w-full max-w-sm flex-col border-l border-white/[0.08] bg-[#0D1426]/95 pr-[env(safe-area-inset-right)] shadow-panel backdrop-blur-xl ${bottomClass}`}
     >
       <div className="flex items-center justify-between border-b border-white/[0.08] px-5 py-4">
         <div className="flex items-center gap-2.5">

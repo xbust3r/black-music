@@ -4,6 +4,7 @@ import { CheckCircle2, Info, X, XCircle } from 'lucide-react';
 import { useLibrary } from '../../context/LibraryContext';
 import { usePlayer } from '../../context/PlayerContext';
 import { useKeyboardShortcuts } from '../../hooks/useKeyboardShortcuts';
+import { useViewportLayout } from '../../hooks/useViewportLayout';
 import type { Track } from '../../types/api';
 import { NowPlayingView } from '../Player/NowPlayingView';
 import { PlayerBar } from '../Player/PlayerBar';
@@ -21,6 +22,7 @@ export interface AppShellOutletContext {
 export const AppShell: React.FC = () => {
   const { createPlaylist, addTrackToPlaylist, toasts, dismissToast } = useLibrary();
   const { currentTrack, queueOpen, setQueueOpen, userPlayTrigger } = usePlayer();
+  const viewportLayout = useViewportLayout();
   const navigate = useNavigate();
 
   const [playlistModalOpen, setPlaylistModalOpen] = useState(false);
@@ -85,15 +87,38 @@ export const AppShell: React.FC = () => {
     }
   };
 
+  const isDesktop = viewportLayout === 'desktop';
+  const isLandscapePhone = viewportLayout === 'mobile-landscape';
+  const isPortraitPhone = viewportLayout === 'mobile-portrait';
+
   return (
     <div className="flex h-[100dvh] w-screen flex-col overflow-hidden bg-[#050811] text-[#F3F4F6]">
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        <Sidebar onCreatePlaylist={() => openNewPlaylistModal()} />
+        {isDesktop && <Sidebar onCreatePlaylist={() => openNewPlaylistModal()} />}
+
+        {isLandscapePhone && (
+          <MobileNav
+            mode="rail"
+            playlistsDrawerOpen={mobilePlaylistsOpen}
+            onPlaylistsDrawerOpenChange={setMobilePlaylistsOpen}
+            onCreatePlaylist={() => openNewPlaylistModal()}
+          />
+        )}
 
         <div className="saenz-ambient-bg flex min-w-0 flex-1 flex-col overflow-hidden">
-          <TopBar />
+          <TopBar layout={viewportLayout} />
 
-          <main className="relative flex-1 overflow-y-auto px-4 py-5 pb-40 md:px-6 md:py-6 md:pb-6 lg:px-8">
+          <main
+            className={`relative flex-1 overflow-y-auto ${
+              isLandscapePhone
+                ? 'px-3 py-3 pb-6 pr-[max(0.75rem,env(safe-area-inset-right))]'
+                : isPortraitPhone
+                  ? currentTrack
+                    ? 'px-4 py-4 pb-40'
+                    : 'px-4 py-4 pb-24'
+                  : 'px-6 py-6 pb-8 lg:px-8'
+            }`}
+          >
             <Outlet context={{ openNewPlaylistModal } satisfies AppShellOutletContext} />
           </main>
         </div>
@@ -102,20 +127,28 @@ export const AppShell: React.FC = () => {
       {/* Hide compact PlayerBar while full-screen NowPlayingView is open (zero duplicated controls) */}
       {!nowPlayingOpen && (
         <PlayerBar
+          layout={viewportLayout}
           onOpenNowPlaying={() => setNowPlayingOpen(true)}
           onOpenShortcuts={() => setShortcutsOpen(true)}
         />
       )}
 
-      <MobileNav
-        playlistsDrawerOpen={mobilePlaylistsOpen}
-        onPlaylistsDrawerOpenChange={setMobilePlaylistsOpen}
-        onCreatePlaylist={() => openNewPlaylistModal()}
+      {isPortraitPhone && (
+        <MobileNav
+          mode="bottom"
+          playlistsDrawerOpen={mobilePlaylistsOpen}
+          onPlaylistsDrawerOpenChange={setMobilePlaylistsOpen}
+          onCreatePlaylist={() => openNewPlaylistModal()}
+        />
+      )}
+
+      <NowPlayingView
+        open={nowPlayingOpen}
+        layout={viewportLayout}
+        onClose={() => setNowPlayingOpen(false)}
       />
 
-      <NowPlayingView open={nowPlayingOpen} onClose={() => setNowPlayingOpen(false)} />
-
-      <QueueDrawer fullHeight={nowPlayingOpen} />
+      <QueueDrawer fullHeight={nowPlayingOpen} layout={viewportLayout} />
 
       <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
 
@@ -132,7 +165,13 @@ export const AppShell: React.FC = () => {
       {toasts.length > 0 && (
         <div
           aria-live="polite"
-          className="pointer-events-none fixed bottom-36 right-4 left-4 z-50 flex flex-col items-end gap-2 md:left-auto md:bottom-24 md:right-5"
+          className={`pointer-events-none fixed z-50 flex flex-col items-end gap-2 ${
+            isPortraitPhone
+              ? 'bottom-36 left-4 right-4'
+              : isLandscapePhone
+                ? 'bottom-16 right-4 max-w-sm pr-[env(safe-area-inset-right)]'
+                : 'bottom-24 right-5'
+          }`}
         >
           {toasts.map((toast) => (
             <div

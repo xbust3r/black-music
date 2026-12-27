@@ -7,6 +7,7 @@ import { TrackTable } from '../components/Library/TrackTable';
 import { TrackArtwork } from '../components/Player/TrackArtwork';
 import { useLibrary } from '../context/LibraryContext';
 import { usePlayer } from '../context/PlayerContext';
+import { useViewportLayout } from '../hooks/useViewportLayout';
 import type { SortOrder, Track, TrackSortField } from '../types/api';
 import { formatTotalDuration } from '../utils/format';
 import { compareAlbumTracks } from '../utils/trackOrder';
@@ -35,6 +36,8 @@ export const LibraryPage: React.FC = () => {
   const { openNewPlaylistModal } = useOutletContext<AppShellOutletContext>();
   const { tracks, searchQuery, setSearchQuery } = useLibrary();
   const { playList, cachedTrackIds } = usePlayer();
+  const viewportLayout = useViewportLayout();
+  const isLandscapePhone = viewportLayout === 'mobile-landscape';
   const [searchParams, setSearchParams] = useSearchParams();
 
   const rawMode = searchParams.get('mode');
@@ -345,11 +348,17 @@ export const LibraryPage: React.FC = () => {
   };
 
   return (
-    <div className="mx-auto max-w-6xl space-y-6 pb-8">
+    <div className={`mx-auto max-w-6xl ${isLandscapePhone ? 'space-y-4 pb-4' : 'space-y-6 pb-8'}`}>
       {/* Header */}
-      <div className="flex flex-wrap items-end justify-between gap-4">
+      <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-3xl font-bold tracking-tight text-white">Biblioteca</h1>
+          <h1
+            className={`font-bold tracking-tight text-white ${
+              isLandscapePhone ? 'text-xl' : 'text-2xl sm:text-3xl'
+            }`}
+          >
+            Biblioteca
+          </h1>
           <p className="mt-1 text-sm text-zinc-400">
             {isArtistCatalogView ? (
               <>
@@ -665,12 +674,18 @@ export const LibraryPage: React.FC = () => {
             <span>Volver a Artistas</span>
           </button>
 
-          <div className="flex flex-col items-center gap-5 rounded-2xl border border-white/[0.08] bg-gradient-to-br from-[#0066FF]/15 via-[#0D1426]/90 to-[#00FF66]/[0.06] p-6 text-center sm:flex-row sm:text-left">
+          <div
+            className={`flex flex-col items-center rounded-2xl border border-white/[0.08] bg-gradient-to-br from-[#0066FF]/15 via-[#0D1426]/90 to-[#00FF66]/[0.06] text-center sm:flex-row sm:text-left ${
+              isLandscapePhone ? 'flex-row gap-4 p-4 text-left' : 'gap-5 p-6'
+            }`}
+          >
             <TrackArtwork
               track={activeArtistSummary.coverTrack}
               seed={`${activeArtistSummary.name}-${activeArtistSummary.coverTrack.album}`}
               size="lg"
-              className="!h-28 !w-28 shrink-0 !rounded-full border border-white/15 shadow-xl"
+              className={`shrink-0 !rounded-full border border-white/15 shadow-xl ${
+                isLandscapePhone ? '!h-20 !w-20' : '!h-28 !w-28'
+              }`}
             />
             <div className="min-w-0 flex-1">
               <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-[#93C5FD]">
@@ -798,12 +813,18 @@ export const LibraryPage: React.FC = () => {
             )}
           </div>
 
-          <div className="flex flex-col items-center gap-5 rounded-2xl border border-white/[0.08] bg-gradient-to-br from-[#0066FF]/15 via-[#0D1426]/90 to-[#00FF66]/[0.06] p-6 text-center sm:flex-row sm:text-left">
+          <div
+            className={`flex flex-col items-center rounded-2xl border border-white/[0.08] bg-gradient-to-br from-[#0066FF]/15 via-[#0D1426]/90 to-[#00FF66]/[0.06] text-center sm:flex-row sm:text-left ${
+              isLandscapePhone ? 'flex-row gap-4 p-4 text-left' : 'gap-5 p-6'
+            }`}
+          >
             <TrackArtwork
               track={activeAlbumSummary.coverTrack}
               seed={`${activeAlbumSummary.artist}-${activeAlbumSummary.name}`}
               size="lg"
-              className="!h-28 !w-28 shrink-0 !rounded-2xl border border-white/15 shadow-xl"
+              className={`shrink-0 !rounded-2xl border border-white/15 shadow-xl ${
+                isLandscapePhone ? '!h-20 !w-20' : '!h-28 !w-28'
+              }`}
             />
             <div className="min-w-0 flex-1">
               <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-[#93C5FD]">

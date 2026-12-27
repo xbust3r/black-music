@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { useLibrary } from '../../context/LibraryContext';
 import { usePlayer } from '../../context/PlayerContext';
+import type { ViewportLayout } from '../../hooks/useViewportLayout';
 import { getArtworkGradient, getArtworkPalette } from '../../utils/artwork';
 import { useTrackArtworkUrl } from '../../utils/audioCache';
 import { formatDuration, formatSeconds } from '../../utils/format';
@@ -29,12 +30,18 @@ import { TrackArtwork } from './TrackArtwork';
 
 interface NowPlayingViewProps {
   open: boolean;
+  layout?: ViewportLayout;
   onClose: () => void;
 }
 
-export const NowPlayingView: React.FC<NowPlayingViewProps> = ({ open, onClose }) => {
+export const NowPlayingView: React.FC<NowPlayingViewProps> = ({
+  open,
+  layout = 'desktop',
+  onClose,
+}) => {
   const navigate = useNavigate();
   const { toggleFavorite } = useLibrary();
+  const isLandscapePhone = layout === 'mobile-landscape';
   const {
     currentTrack,
     queue,
@@ -180,20 +187,30 @@ export const NowPlayingView: React.FC<NowPlayingViewProps> = ({ open, onClose })
       />
 
       {/* Foreground stage */}
-      <div className="relative z-10 flex h-full flex-col px-5 pt-[calc(env(safe-area-inset-top)+0.85rem)] pb-[calc(env(safe-area-inset-bottom)+1.25rem)] sm:px-8 lg:px-12">
+      <div
+        className={`relative z-10 flex h-full flex-col ${
+          isLandscapePhone
+            ? 'pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] pt-[calc(env(safe-area-inset-top)+0.45rem)] pb-[calc(env(safe-area-inset-bottom)+0.55rem)]'
+            : 'px-5 pt-[calc(env(safe-area-inset-top)+0.85rem)] pb-[calc(env(safe-area-inset-bottom)+1.25rem)] sm:px-8 lg:px-12'
+        }`}
+      >
         {/* Top bar */}
         <header className="flex shrink-0 items-center justify-between gap-4">
           <button
             type="button"
             onClick={onClose}
-            className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-[#0D1426]/80 px-3.5 py-2 text-xs font-semibold text-[#F3F4F6] backdrop-blur-md transition hover:border-[#0066FF]/60 hover:bg-[#121C36] active:scale-95"
+            className={`inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-[#0D1426]/80 text-xs font-semibold text-[#F3F4F6] backdrop-blur-md transition hover:border-[#0066FF]/60 hover:bg-[#121C36] active:scale-95 ${
+              isLandscapePhone ? 'px-3 py-1.5' : 'gap-2 px-3.5 py-2'
+            }`}
             aria-label="Minimizar reproductor"
           >
-            <ChevronDown size={18} />
+            <ChevronDown size={isLandscapePhone ? 16 : 18} />
             <span>Minimizar</span>
-            <kbd className="hidden rounded border border-white/15 bg-[#050811] px-1.5 py-0.5 font-mono text-[10px] text-[#9CA3AF] md:inline-block">
-              Esc
-            </kbd>
+            {!isLandscapePhone && (
+              <kbd className="hidden rounded border border-white/15 bg-[#050811] px-1.5 py-0.5 font-mono text-[10px] text-[#9CA3AF] md:inline-block">
+                Esc
+              </kbd>
+            )}
           </button>
 
           <div className="min-w-0 text-center">
@@ -205,7 +222,7 @@ export const NowPlayingView: React.FC<NowPlayingViewProps> = ({ open, onClose })
                 type="button"
                 onClick={handleOpenAlbum}
                 title={`Ir al álbum ${currentTrack.album}`}
-                className="mt-0.5 max-w-[200px] truncate text-xs font-medium text-zinc-200 transition hover:text-[#93C5FD] hover:underline sm:max-w-xs"
+                className="mt-0.5 max-w-[220px] truncate text-xs font-medium text-zinc-200 transition hover:text-[#93C5FD] hover:underline sm:max-w-xs"
               >
                 {currentTrack.album}
               </button>
@@ -226,14 +243,16 @@ export const NowPlayingView: React.FC<NowPlayingViewProps> = ({ open, onClose })
             <button
               type="button"
               onClick={handleQueueToggle}
-              className={`inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-[#0D1426]/80 px-3.5 py-2 text-xs font-semibold text-zinc-200 backdrop-blur-md transition hover:border-[#0066FF]/50 active:scale-95 ${
-                desktopQueueVisible
+              className={`inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-[#0D1426]/80 text-xs font-semibold text-zinc-200 backdrop-blur-md transition hover:border-[#0066FF]/50 active:scale-95 ${
+                isLandscapePhone ? 'px-3 py-1.5' : 'px-3.5 py-2'
+              } ${
+                !isLandscapePhone && desktopQueueVisible
                   ? 'xl:border-[#0066FF]/50 xl:bg-[#0066FF]/20 xl:text-[#93C5FD]'
                   : ''
               }`}
               aria-label="Ver cola de reproducción"
             >
-              <ListMusic size={16} />
+              <ListMusic size={15} />
               <span className="hidden sm:inline">Cola</span>
               {upNextCount > 0 && (
                 <span className="rounded-full bg-[#0066FF] px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
@@ -244,14 +263,34 @@ export const NowPlayingView: React.FC<NowPlayingViewProps> = ({ open, onClose })
           </div>
         </header>
 
-        {/* Main Center Content: Responsive 1-col Mobile/Tablet -> 2-col Desktop Stage */}
-        <div className="mx-auto flex min-h-0 w-full max-w-6xl flex-1 items-center justify-center gap-10 py-4 lg:py-6">
+        {/* Main Center Content: 2-column side-by-side in Landscape Phone (Apple Music / Spotify style), 1-col Portrait -> 2-col Desktop Stage */}
+        <div
+          className={`mx-auto flex min-h-0 w-full max-w-6xl flex-1 items-center justify-center ${
+            isLandscapePhone ? 'gap-6 py-2' : 'gap-10 py-4 lg:py-6'
+          }`}
+        >
           {/* Left / Center Hero Player */}
-          <div className="flex h-full w-full max-w-xl flex-col items-center justify-between gap-4 lg:justify-center lg:gap-6">
+          <div
+            className={
+              isLandscapePhone
+                ? 'flex h-full w-full max-w-3xl flex-row items-center justify-center gap-6 px-2'
+                : 'flex h-full w-full max-w-xl flex-col items-center justify-between gap-4 lg:justify-center lg:gap-6'
+            }
+          >
             {/* Large Album Cover */}
-            <div className="flex min-h-0 w-full flex-1 items-center justify-center lg:flex-initial">
+            <div
+              className={
+                isLandscapePhone
+                  ? 'flex shrink-0 items-center justify-center'
+                  : 'flex min-h-0 w-full flex-1 items-center justify-center lg:flex-initial'
+              }
+            >
               <div
-                className="relative flex aspect-square w-full max-w-[300px] items-center justify-center overflow-hidden rounded-2xl border border-white/15 shadow-[0_28px_72px_rgba(0,0,0,0.75)] sm:max-w-[340px] lg:h-72 lg:w-72 xl:h-[380px] xl:w-[380px] xl:max-w-none"
+                className={
+                  isLandscapePhone
+                    ? 'relative flex aspect-square h-[min(68dvh,236px)] w-[min(68dvh,236px)] items-center justify-center overflow-hidden rounded-2xl border border-white/15 shadow-[0_20px_48px_rgba(0,0,0,0.75)]'
+                    : 'relative flex aspect-square w-full max-w-[300px] items-center justify-center overflow-hidden rounded-2xl border border-white/15 shadow-[0_28px_72px_rgba(0,0,0,0.75)] sm:max-w-[340px] lg:h-72 lg:w-72 xl:h-[380px] xl:w-[380px] xl:max-w-none'
+                }
                 style={showRealCover ? undefined : { background: gradient }}
               >
                 {showRealCover && coverUrl ? (
@@ -268,7 +307,7 @@ export const NowPlayingView: React.FC<NowPlayingViewProps> = ({ open, onClose })
                       style={{ backgroundColor: palette.accent }}
                     />
                     <Disc3
-                      size={118}
+                      size={isLandscapePhone ? 84 : 118}
                       className={`relative z-10 text-white/85 drop-shadow-lg ${
                         isPlaying ? 'animate-spin' : ''
                       }`}
@@ -287,12 +326,24 @@ export const NowPlayingView: React.FC<NowPlayingViewProps> = ({ open, onClose })
             </div>
 
             {/* Metadata + Controls Block */}
-            <div className="w-full space-y-4 lg:space-y-5">
+            <div
+              className={
+                isLandscapePhone
+                  ? 'min-w-0 flex-1 max-w-md space-y-2.5'
+                  : 'w-full space-y-4 lg:space-y-5'
+              }
+            >
               {/* Track Title, Artist, Album & Favorite */}
-              <div className="flex items-start justify-between gap-4">
+              <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
-                    <h1 className="truncate text-xl font-bold tracking-tight text-white sm:text-2xl xl:text-3xl">
+                    <h1
+                      className={`truncate font-bold tracking-tight text-white ${
+                        isLandscapePhone
+                          ? 'text-lg sm:text-xl'
+                          : 'text-xl sm:text-2xl xl:text-3xl'
+                      }`}
+                    >
                       {currentTrack.title}
                     </h1>
                     {currentTrack.isDemo && (
@@ -301,7 +352,11 @@ export const NowPlayingView: React.FC<NowPlayingViewProps> = ({ open, onClose })
                       </span>
                     )}
                   </div>
-                  <div className="mt-1 flex min-w-0 items-center gap-1.5 text-sm text-[#9CA3AF] sm:text-base">
+                  <div
+                    className={`mt-1 flex min-w-0 items-center gap-1.5 text-[#9CA3AF] ${
+                      isLandscapePhone ? 'text-xs sm:text-sm' : 'text-sm sm:text-base'
+                    }`}
+                  >
                     <button
                       type="button"
                       onClick={handleOpenArtist}
@@ -378,121 +433,137 @@ export const NowPlayingView: React.FC<NowPlayingViewProps> = ({ open, onClose })
               </div>
 
               {/* Primary Transport Controls */}
-              <div className="flex items-center justify-between px-2 sm:justify-center sm:gap-7">
+              <div
+                className={`flex items-center ${
+                  isLandscapePhone
+                    ? 'justify-between px-1'
+                    : 'justify-between px-2 sm:justify-center sm:gap-7'
+                }`}
+              >
                 <button
                   type="button"
                   onClick={toggleShuffle}
-                  className={`relative rounded-full p-2.5 transition active:scale-95 ${
+                  className={`relative rounded-full p-2 transition active:scale-95 ${
                     shuffle ? 'text-[#00FF66]' : 'text-[#9CA3AF] hover:text-white'
                   }`}
                   title="Aleatorio (S)"
                   aria-label="Alternar modo aleatorio"
                 >
-                  <Shuffle size={20} />
+                  <Shuffle size={isLandscapePhone ? 18 : 20} />
                   {shuffle && (
-                    <span className="absolute bottom-1 left-1/2 h-1 w-1 -translate-x-1/2 rounded-full bg-[#00FF66]" />
+                    <span className="absolute bottom-0.5 left-1/2 h-1 w-1 -translate-x-1/2 rounded-full bg-[#00FF66]" />
                   )}
                 </button>
 
                 <button
                   type="button"
                   onClick={prevTrack}
-                  className="rounded-full p-2.5 text-white transition hover:text-[#93C5FD] active:scale-90"
+                  className="rounded-full p-2 text-white transition hover:text-[#93C5FD] active:scale-90"
                   title="Anterior (P)"
                   aria-label="Pista anterior"
                 >
-                  <SkipBack size={28} className="fill-current" />
+                  <SkipBack size={isLandscapePhone ? 24 : 28} className="fill-current" />
                 </button>
 
                 <button
                   type="button"
                   onClick={togglePlay}
-                  className="flex h-16 w-16 items-center justify-center rounded-full bg-[#0066FF] text-white shadow-[0_0_32px_rgba(0,102,255,0.55)] transition hover:scale-105 hover:bg-[#2B82FF] active:scale-95"
+                  className={`flex items-center justify-center rounded-full bg-[#0066FF] text-white shadow-[0_0_32px_rgba(0,102,255,0.55)] transition hover:scale-105 hover:bg-[#2B82FF] active:scale-95 ${
+                    isLandscapePhone ? 'h-12 w-12' : 'h-16 w-16'
+                  }`}
                   title={isPlaying ? 'Pausar (Espacio)' : 'Reproducir (Espacio)'}
                   aria-label={isPlaying ? 'Pausar' : 'Reproducir'}
                 >
                   {isBuffering ? (
-                    <Loader2 size={26} className="animate-spin" />
+                    <Loader2 size={isLandscapePhone ? 22 : 26} className="animate-spin" />
                   ) : isPlaying ? (
-                    <Pause size={28} className="fill-current" />
+                    <Pause size={isLandscapePhone ? 22 : 28} className="fill-current" />
                   ) : (
-                    <Play size={28} className="ml-1 fill-current" />
+                    <Play size={isLandscapePhone ? 22 : 28} className="ml-0.5 fill-current" />
                   )}
                 </button>
 
                 <button
                   type="button"
                   onClick={nextTrack}
-                  className="rounded-full p-2.5 text-white transition hover:text-[#93C5FD] active:scale-90"
+                  className="rounded-full p-2 text-white transition hover:text-[#93C5FD] active:scale-90"
                   title="Siguiente (N)"
                   aria-label="Siguiente pista"
                 >
-                  <SkipForward size={28} className="fill-current" />
+                  <SkipForward size={isLandscapePhone ? 24 : 28} className="fill-current" />
                 </button>
 
                 <button
                   type="button"
                   onClick={cycleRepeat}
-                  className={`relative rounded-full p-2.5 transition active:scale-95 ${
+                  className={`relative rounded-full p-2 transition active:scale-95 ${
                     repeat !== 'off' ? 'text-[#00FF66]' : 'text-[#9CA3AF] hover:text-white'
                   }`}
                   title="Cambiar repetición (R)"
                   aria-label="Cambiar modo de repetición"
                 >
-                  {repeat === 'one' ? <Repeat1 size={20} /> : <Repeat size={20} />}
+                  {repeat === 'one' ? (
+                    <Repeat1 size={isLandscapePhone ? 18 : 20} />
+                  ) : (
+                    <Repeat size={isLandscapePhone ? 18 : 20} />
+                  )}
                   {repeat !== 'off' && (
-                    <span className="absolute bottom-1 left-1/2 h-1 w-1 -translate-x-1/2 rounded-full bg-[#00FF66]" />
+                    <span className="absolute bottom-0.5 left-1/2 h-1 w-1 -translate-x-1/2 rounded-full bg-[#00FF66]" />
                   )}
                 </button>
               </div>
 
-              {/* Desktop Volume Bar */}
-              <div className="hidden items-center justify-center gap-3 pt-1 md:flex">
-                <button
-                  type="button"
-                  onClick={toggleMute}
-                  className="rounded-full p-1.5 text-[#9CA3AF] transition hover:text-white"
-                  title={isMuted ? 'Activar sonido (M)' : 'Silenciar (M)'}
-                  aria-label={isMuted ? 'Activar sonido' : 'Silenciar'}
-                >
-                  <VolumeIcon size={18} />
-                </button>
-                <div className="group flex w-44 items-center">
-                  <input
-                    type="range"
-                    min={0}
-                    max={1}
-                    step={0.01}
-                    value={effectiveVolume}
-                    onChange={(e) => setVolume(Number(e.target.value))}
-                    aria-label="Volumen"
-                    className="bm-slider h-4 w-full"
-                    style={{
-                      background: `linear-gradient(to right, #0066FF 0%, #00FF66 ${volumePercent}%, #1E2D52 ${volumePercent}%, #1E2D52 100%)`,
-                      backgroundSize: '100% 4px',
-                      backgroundRepeat: 'no-repeat',
-                      backgroundPosition: 'center',
-                    }}
-                  />
-                </div>
-                <span className="w-9 font-mono text-[11px] tabular-nums text-[#9CA3AF]">
-                  {volumePercent}%
-                </span>
-              </div>
-
-              {/* Mobile/Tablet Queue Button */}
-              <div className="flex justify-center pt-1 xl:hidden">
-                <button
-                  type="button"
-                  onClick={() => setQueueOpen(true)}
-                  className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-[#0D1426]/85 px-4 py-2 text-xs font-semibold text-zinc-200 transition hover:border-[#0066FF]/50 active:scale-95"
-                >
-                  <ListMusic size={15} className="text-[#2B82FF]" />
-                  <span>
-                    Cola de reproducción{upNextCount > 0 ? ` (${upNextCount})` : ''}
+              {/* Desktop Volume Bar (hidden in compact landscape phone so controls breathe) */}
+              {!isLandscapePhone && (
+                <div className="hidden items-center justify-center gap-3 pt-1 md:flex">
+                  <button
+                    type="button"
+                    onClick={toggleMute}
+                    className="rounded-full p-1.5 text-[#9CA3AF] transition hover:text-white"
+                    title={isMuted ? 'Activar sonido (M)' : 'Silenciar (M)'}
+                    aria-label={isMuted ? 'Activar sonido' : 'Silenciar'}
+                  >
+                    <VolumeIcon size={18} />
+                  </button>
+                  <div className="group flex w-44 items-center">
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.01}
+                      value={effectiveVolume}
+                      onChange={(e) => setVolume(Number(e.target.value))}
+                      aria-label="Volumen"
+                      className="bm-slider h-4 w-full"
+                      style={{
+                        background: `linear-gradient(to right, #0066FF 0%, #00FF66 ${volumePercent}%, #1E2D52 ${volumePercent}%, #1E2D52 100%)`,
+                        backgroundSize: '100% 4px',
+                        backgroundRepeat: 'no-repeat',
+                        backgroundPosition: 'center',
+                      }}
+                    />
+                  </div>
+                  <span className="w-9 font-mono text-[11px] tabular-nums text-[#9CA3AF]">
+                    {volumePercent}%
                   </span>
-                </button>
-              </div>
+                </div>
+              )}
+
+              {/* Portrait Mobile / Tablet Queue Button (in landscape phone Queue is already in the top header) */}
+              {!isLandscapePhone && (
+                <div className="flex justify-center pt-1 xl:hidden">
+                  <button
+                    type="button"
+                    onClick={() => setQueueOpen(true)}
+                    className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-[#0D1426]/85 px-4 py-2 text-xs font-semibold text-zinc-200 transition hover:border-[#0066FF]/50 active:scale-95"
+                  >
+                    <ListMusic size={15} className="text-[#2B82FF]" />
+                    <span>
+                      Cola de reproducción{upNextCount > 0 ? ` (${upNextCount})` : ''}
+                    </span>
+                  </button>
+                </div>
+              )}
             </div>
           </div>
 

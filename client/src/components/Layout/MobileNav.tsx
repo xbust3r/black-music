@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 import {
   Clock,
+  Download,
   Heart,
   Home,
   Library,
@@ -15,26 +16,31 @@ import {
 } from 'lucide-react';
 import { useLibrary } from '../../context/LibraryContext';
 import { useOwnerAuth } from '../../context/OwnerAuthContext';
+import { usePwaInstall } from '../../hooks/usePwaInstall';
 import { getMonogram } from '../../utils/format';
 import { SaenzLogo } from '../Brand/SaenzLogo';
 
 interface MobileNavProps {
+  mode: 'bottom' | 'rail';
   playlistsDrawerOpen: boolean;
   onPlaylistsDrawerOpenChange: (open: boolean) => void;
   onCreatePlaylist: () => void;
 }
 
 export const MobileNav: React.FC<MobileNavProps> = ({
+  mode,
   playlistsDrawerOpen,
   onPlaylistsDrawerOpenChange,
   onCreatePlaylist,
 }) => {
   const { authStatus, playlists, demoMode, setDemoMode } = useLibrary();
   const ownerAuth = useOwnerAuth();
+  const { canInstall, isInstalled, promptInstall } = usePwaInstall();
   const location = useLocation();
   const [loggingOut, setLoggingOut] = useState(false);
 
   const isPlaylistsRoute = location.pathname.startsWith('/playlists/');
+  const isRail = mode === 'rail';
 
   const handleOwnerLogout = async () => {
     if (loggingOut) return;
@@ -49,99 +55,205 @@ export const MobileNav: React.FC<MobileNavProps> = ({
 
   return (
     <>
-      {/* Fixed Mobile Bottom Navigation Bar */}
-      <nav
-        aria-label="Navegación móvil"
-        className="fixed inset-x-0 bottom-0 z-30 border-t border-white/[0.08] bg-[#080D1B]/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-xl md:hidden"
-      >
-        <div className="grid h-16 grid-cols-5 items-center px-1">
-          <NavLink
-            to="/"
-            end
-            onClick={() => onPlaylistsDrawerOpenChange(false)}
-            className={({ isActive }) =>
-              `flex flex-col items-center justify-center gap-1 py-1 text-[10px] font-medium transition ${
-                isActive && !playlistsDrawerOpen ? 'text-[#2B82FF]' : 'text-[#9CA3AF] hover:text-white'
-              }`
-            }
-          >
-            <Home size={20} />
-            <span>Inicio</span>
-          </NavLink>
+      {isRail ? (
+        /* Apple Music / Spotify-inspired Compact Landscape Left Rail (respects notch safe-area-inset-left) */
+        <aside
+          aria-label="Navegación horizontal"
+          className="flex h-full shrink-0 flex-col items-center border-r border-white/[0.08] bg-[#080D1B]/95 pl-[env(safe-area-inset-left)] select-none"
+        >
+          <div className="flex h-full w-[66px] flex-col items-center justify-between overflow-y-auto py-2">
+            <NavLink
+              to="/"
+              onClick={() => onPlaylistsDrawerOpenChange(false)}
+              title="Black Music"
+              aria-label="Black Music Inicio"
+              className="mb-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[#0066FF]/35 bg-[#0D1426] p-1 shadow-glow transition hover:border-[#00FF66]/45"
+            >
+              <SaenzLogo className="h-full w-full" />
+            </NavLink>
 
-          <NavLink
-            to="/library"
-            onClick={() => onPlaylistsDrawerOpenChange(false)}
-            className={({ isActive }) =>
-              `flex flex-col items-center justify-center gap-1 py-1 text-[10px] font-medium transition ${
-                isActive && !playlistsDrawerOpen ? 'text-[#2B82FF]' : 'text-[#9CA3AF] hover:text-white'
-              }`
-            }
-          >
-            <Library size={20} />
-            <span>Biblioteca</span>
-          </NavLink>
+            <nav aria-label="Navegación principal" className="flex w-full flex-col items-center gap-1 px-1.5">
+              <NavLink
+                to="/"
+                end
+                onClick={() => onPlaylistsDrawerOpenChange(false)}
+                className={({ isActive }) =>
+                  `flex w-full flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-[9px] font-medium transition ${
+                    isActive && !playlistsDrawerOpen
+                      ? 'bg-[#0066FF]/20 text-[#93C5FD]'
+                      : 'text-[#9CA3AF] hover:bg-white/[0.04] hover:text-white'
+                  }`
+                }
+              >
+                <Home size={17} />
+                <span>Inicio</span>
+              </NavLink>
 
-          <NavLink
-            to="/favorites"
-            onClick={() => onPlaylistsDrawerOpenChange(false)}
-            className={({ isActive }) =>
-              `flex flex-col items-center justify-center gap-1 py-1 text-[10px] font-medium transition ${
-                isActive && !playlistsDrawerOpen ? 'text-[#2B82FF]' : 'text-[#9CA3AF] hover:text-white'
-              }`
-            }
-          >
-            <Heart size={20} />
-            <span>Favoritos</span>
-          </NavLink>
+              <NavLink
+                to="/library"
+                onClick={() => onPlaylistsDrawerOpenChange(false)}
+                className={({ isActive }) =>
+                  `flex w-full flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-[9px] font-medium transition ${
+                    isActive && !playlistsDrawerOpen
+                      ? 'bg-[#0066FF]/20 text-[#93C5FD]'
+                      : 'text-[#9CA3AF] hover:bg-white/[0.04] hover:text-white'
+                  }`
+                }
+              >
+                <Library size={17} />
+                <span>Biblioteca</span>
+              </NavLink>
 
-          <button
-            type="button"
-            onClick={() => onPlaylistsDrawerOpenChange(!playlistsDrawerOpen)}
-            className={`flex flex-col items-center justify-center gap-1 py-1 text-[10px] font-medium transition ${
-              playlistsDrawerOpen || isPlaylistsRoute
-                ? 'text-[#2B82FF]'
-                : 'text-[#9CA3AF] hover:text-white'
-            }`}
-            aria-expanded={playlistsDrawerOpen}
-            aria-label="Abrir playlists y cuenta"
-          >
-            <ListMusic size={20} />
-            <span>Playlists</span>
-          </button>
+              <NavLink
+                to="/favorites"
+                onClick={() => onPlaylistsDrawerOpenChange(false)}
+                className={({ isActive }) =>
+                  `flex w-full flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-[9px] font-medium transition ${
+                    isActive && !playlistsDrawerOpen
+                      ? 'bg-[#0066FF]/20 text-[#93C5FD]'
+                      : 'text-[#9CA3AF] hover:bg-white/[0.04] hover:text-white'
+                  }`
+                }
+              >
+                <Heart size={17} />
+                <span>Favoritos</span>
+              </NavLink>
 
-          <NavLink
-            to="/settings"
-            onClick={() => onPlaylistsDrawerOpenChange(false)}
-            className={({ isActive }) =>
-              `flex flex-col items-center justify-center gap-1 py-1 text-[10px] font-medium transition ${
-                isActive && !playlistsDrawerOpen ? 'text-[#2B82FF]' : 'text-[#9CA3AF] hover:text-white'
-              }`
-            }
-          >
-            <Settings size={20} />
-            <span>Ajustes</span>
-          </NavLink>
-        </div>
-      </nav>
+              <button
+                type="button"
+                onClick={() => onPlaylistsDrawerOpenChange(!playlistsDrawerOpen)}
+                className={`flex w-full flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-[9px] font-medium transition ${
+                  playlistsDrawerOpen || isPlaylistsRoute
+                    ? 'bg-[#0066FF]/20 text-[#93C5FD]'
+                    : 'text-[#9CA3AF] hover:bg-white/[0.04] hover:text-white'
+                }`}
+                aria-expanded={playlistsDrawerOpen}
+                aria-label="Abrir playlists y cuenta"
+              >
+                <ListMusic size={17} />
+                <span>Playlists</span>
+              </button>
 
-      {/* Mobile Playlists & Account Bottom Sheet */}
+              <NavLink
+                to="/settings"
+                onClick={() => onPlaylistsDrawerOpenChange(false)}
+                className={({ isActive }) =>
+                  `flex w-full flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-[9px] font-medium transition ${
+                    isActive && !playlistsDrawerOpen
+                      ? 'bg-[#0066FF]/20 text-[#93C5FD]'
+                      : 'text-[#9CA3AF] hover:bg-white/[0.04] hover:text-white'
+                  }`
+                }
+              >
+                <Settings size={17} />
+                <span>Ajustes</span>
+              </NavLink>
+            </nav>
+          </div>
+        </aside>
+      ) : (
+        /* Fixed Portrait Mobile Bottom Navigation Bar (Apple Music / Spotify tab bar) */
+        <nav
+          aria-label="Navegación móvil"
+          className="fixed inset-x-0 bottom-0 z-30 border-t border-white/[0.08] bg-[#080D1B]/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-xl"
+        >
+          <div className="grid h-16 grid-cols-5 items-center px-1">
+            <NavLink
+              to="/"
+              end
+              onClick={() => onPlaylistsDrawerOpenChange(false)}
+              className={({ isActive }) =>
+                `flex flex-col items-center justify-center gap-1 py-1 text-[10px] font-medium transition ${
+                  isActive && !playlistsDrawerOpen ? 'text-[#2B82FF]' : 'text-[#9CA3AF] hover:text-white'
+                }`
+              }
+            >
+              <Home size={20} />
+              <span>Inicio</span>
+            </NavLink>
+
+            <NavLink
+              to="/library"
+              onClick={() => onPlaylistsDrawerOpenChange(false)}
+              className={({ isActive }) =>
+                `flex flex-col items-center justify-center gap-1 py-1 text-[10px] font-medium transition ${
+                  isActive && !playlistsDrawerOpen ? 'text-[#2B82FF]' : 'text-[#9CA3AF] hover:text-white'
+                }`
+              }
+            >
+              <Library size={20} />
+              <span>Biblioteca</span>
+            </NavLink>
+
+            <NavLink
+              to="/favorites"
+              onClick={() => onPlaylistsDrawerOpenChange(false)}
+              className={({ isActive }) =>
+                `flex flex-col items-center justify-center gap-1 py-1 text-[10px] font-medium transition ${
+                  isActive && !playlistsDrawerOpen ? 'text-[#2B82FF]' : 'text-[#9CA3AF] hover:text-white'
+                }`
+              }
+            >
+              <Heart size={20} />
+              <span>Favoritos</span>
+            </NavLink>
+
+            <button
+              type="button"
+              onClick={() => onPlaylistsDrawerOpenChange(!playlistsDrawerOpen)}
+              className={`flex flex-col items-center justify-center gap-1 py-1 text-[10px] font-medium transition ${
+                playlistsDrawerOpen || isPlaylistsRoute
+                  ? 'text-[#2B82FF]'
+                  : 'text-[#9CA3AF] hover:text-white'
+              }`}
+              aria-expanded={playlistsDrawerOpen}
+              aria-label="Abrir playlists y cuenta"
+            >
+              <ListMusic size={20} />
+              <span>Playlists</span>
+            </button>
+
+            <NavLink
+              to="/settings"
+              onClick={() => onPlaylistsDrawerOpenChange(false)}
+              className={({ isActive }) =>
+                `flex flex-col items-center justify-center gap-1 py-1 text-[10px] font-medium transition ${
+                  isActive && !playlistsDrawerOpen ? 'text-[#2B82FF]' : 'text-[#9CA3AF] hover:text-white'
+                }`
+              }
+            >
+              <Settings size={20} />
+              <span>Ajustes</span>
+            </NavLink>
+          </div>
+        </nav>
+      )}
+
+      {/* Playlists & Account Sheet (side drawer in landscape phone, bottom sheet in portrait phone) */}
       {playlistsDrawerOpen && (
         <div
-          className="fixed inset-0 z-40 flex flex-col justify-end bg-black/70 backdrop-blur-sm md:hidden"
+          className={`fixed inset-0 z-40 flex bg-black/70 backdrop-blur-sm ${
+            isRail ? 'justify-start' : 'flex-col justify-end'
+          }`}
           onClick={() => onPlaylistsDrawerOpenChange(false)}
           role="dialog"
           aria-modal="true"
           aria-label="Playlists y menú privado"
         >
           <div
-            className="flex max-h-[82dvh] flex-col rounded-t-3xl border-t border-white/10 bg-[#0D1426] pb-[env(safe-area-inset-bottom)] shadow-2xl"
+            className={`flex flex-col bg-[#0D1426] shadow-2xl ${
+              isRail
+                ? 'h-full w-80 max-w-[85vw] border-r border-white/10 pl-[env(safe-area-inset-left)] pb-[env(safe-area-inset-bottom)]'
+                : 'max-h-[82dvh] rounded-t-3xl border-t border-white/10 pb-[env(safe-area-inset-bottom)]'
+            }`}
             onClick={(e) => e.stopPropagation()}
           >
-            {/* Drag indicator */}
-            <div className="flex justify-center pt-3 pb-1">
-              <div className="h-1 w-10 rounded-full bg-white/15" />
-            </div>
+            {/* Drag indicator (portrait sheet only) */}
+            {!isRail && (
+              <div className="flex justify-center pt-3 pb-1">
+                <div className="h-1 w-10 rounded-full bg-white/15" />
+              </div>
+            )}
 
             {/* Sheet header */}
             <div className="flex items-center justify-between border-b border-white/[0.08] px-5 py-3">
@@ -237,6 +349,21 @@ export const MobileNav: React.FC<MobileNavProps> = ({
                     </li>
                   ))}
                 </ul>
+              )}
+
+              {/* Compact PWA Install CTA on mobile */}
+              {canInstall && !isInstalled && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onPlaylistsDrawerOpenChange(false);
+                    void promptInstall();
+                  }}
+                  className="flex w-full items-center justify-center gap-2 rounded-xl border border-[#0066FF]/45 bg-[#0066FF]/15 px-3 py-2.5 text-xs font-semibold text-[#93C5FD] transition hover:bg-[#0066FF] hover:text-white"
+                >
+                  <Download size={14} />
+                  <span>Instalar App (PWA)</span>
+                </button>
               )}
 
               {/* Demo mode toggle on mobile when Drive not connected */}

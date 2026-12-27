@@ -48,7 +48,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ onCreatePlaylist }) => {
   };
 
   return (
-    <aside className="hidden h-full w-64 shrink-0 flex-col border-r border-white/[0.08] bg-[#080D1B]/95 select-none md:flex">
+    <aside className="flex h-full w-60 shrink-0 flex-col border-r border-white/[0.08] bg-[#080D1B]/95 select-none lg:w-64">
       {/* Brand header */}
       <div className="flex items-center justify-between px-5 py-5">
         <NavLink to="/" className="flex items-center gap-3 group">
