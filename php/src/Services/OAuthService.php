@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace BlackMusic\Services;
 
 use BlackMusic\Config;
+use BlackMusic\Db\Dialect;
 use BlackMusic\Http\HttpException;
 use BlackMusic\Http\Response;
 use PDO;
@@ -187,13 +188,14 @@ final class OAuthService
             throw new HttpException(400, 'INVALID_OAUTH_STATE', 'Missing or invalid OAuth state parameter');
         }
 
-        $this->pdo->exec('BEGIN IMMEDIATE');
+        Dialect::beginWriteTransaction($this->pdo);
         $inTx = true;
         try {
+            $forUpdate = Dialect::forUpdate($this->pdo);
             $select = $this->pdo->prepare(
-                'SELECT state, owner_id, code_verifier_enc, expires_at
+                "SELECT state, owner_id, code_verifier_enc, expires_at
                  FROM oauth_states
-                 WHERE state = ?'
+                 WHERE state = ?{$forUpdate}"
             );
             $select->execute([$state]);
             $row = $select->fetch();
@@ -202,15 +204,11 @@ final class OAuthService
             $del = $this->pdo->prepare('DELETE FROM oauth_states WHERE state = ?');
             $del->execute([$state]);
 
-            $this->pdo->exec('COMMIT');
+            Dialect::commitWriteTransaction($this->pdo);
             $inTx = false;
         } catch (\Throwable $e) {
             if ($inTx) {
-                try {
-                    $this->pdo->exec('ROLLBACK');
-                } catch (\Throwable) {
-                    // Ignore rollback error if transaction already closed
-                }
+                Dialect::rollbackWriteTransaction($this->pdo);
             }
             throw $e;
         }
@@ -479,16 +477,27 @@ final class OAuthService
         $stmt = $this->pdo->prepare('DELETE FROM oauth_states WHERE expires_at < ?');
         $stmt->execute([$now]);
 
-        // Cap total pending states to prevent DB bloat
+        // Cap total pending states to prevent DB bloat (portable across SQLite & MySQL/MariaDB)
         $countStmt = $this->pdo->query('SELECT COUNT(*) FROM oauth_states');
         $count = $countStmt !== false ? (int) $countStmt->fetchColumn() : 0;
         if ($count >= self::MAX_PENDING_STATES) {
-            $trim = $this->pdo->prepare(
-                'DELETE FROM oauth_states WHERE state IN (
-                    SELECT state FROM oauth_states ORDER BY created_at ASC LIMIT ?
-                )'
+            $excess = ($count - self::MAX_PENDING_STATES) + 1;
+            $selectOld = $this->pdo->prepare(
+                'SELECT state FROM oauth_states ORDER BY created_at ASC LIMIT ?'
             );
-            $trim->execute([($count - self::MAX_PENDING_STATES) + 1]);
+            $selectOld->bindValue(1, $excess, PDO::PARAM_INT);
+            $selectOld->execute();
+            $statesToDelete = [];
+            foreach ($selectOld->fetchAll() as $row) {
+                if (is_array($row) && isset($row['state'])) {
+                    $statesToDelete[] = (string) $row['state'];
+                }
+            }
+            if ($statesToDelete !== []) {
+                $placeholders = implode(', ', array_fill(0, count($statesToDelete), '?'));
+                $trim = $this->pdo->prepare("DELETE FROM oauth_states WHERE state IN ({$placeholders})");
+                $trim->execute($statesToDelete);
+            }
         }
     }
 

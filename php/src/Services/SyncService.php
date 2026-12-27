@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace BlackMusic\Services;
 
 use BlackMusic\Config;
+use BlackMusic\Db\Dialect;
 use BlackMusic\Http\HttpException;
 use BlackMusic\Http\Response;
 use PDO;
@@ -452,8 +453,29 @@ final class SyncService
              FROM tracks
              WHERE id = ?'
         );
+        $trackUpsertClause = Dialect::upsertClause(
+            $this->pdo,
+            'id',
+            [
+                'name',
+                'title',
+                'artist',
+                'album',
+                'track_number',
+                'disc_number',
+                'mime_type',
+                'size_bytes',
+                'folder_id',
+                'folder_path',
+                'thumbnail_url',
+                'md5_checksum',
+                'drive_modified_time',
+                'updated_at',
+            ],
+            ['is_available' => '1']
+        );
         $upsertStmt = $this->pdo->prepare(
-            'INSERT INTO tracks (
+            "INSERT INTO tracks (
                 id, name, title, artist, album, track_number, disc_number, mime_type, size_bytes, duration_ms,
                 folder_id, folder_path, thumbnail_url, md5_checksum,
                 is_favorite, play_count, last_played_at, drive_modified_time,
@@ -464,22 +486,7 @@ final class SyncService
                 0, 0, NULL, ?,
                 1, ?, ?
             )
-            ON CONFLICT(id) DO UPDATE SET
-                name = excluded.name,
-                title = excluded.title,
-                artist = excluded.artist,
-                album = excluded.album,
-                track_number = excluded.track_number,
-                disc_number = excluded.disc_number,
-                mime_type = excluded.mime_type,
-                size_bytes = excluded.size_bytes,
-                folder_id = excluded.folder_id,
-                folder_path = excluded.folder_path,
-                thumbnail_url = excluded.thumbnail_url,
-                md5_checksum = excluded.md5_checksum,
-                drive_modified_time = excluded.drive_modified_time,
-                is_available = 1,
-                updated_at = excluded.updated_at'
+            {$trackUpsertClause}"
         );
 
         try {
@@ -778,8 +785,29 @@ final class SyncService
              FROM tracks
              WHERE id = ?'
         );
+        $trackUpsertClause = Dialect::upsertClause(
+            $this->pdo,
+            'id',
+            [
+                'name',
+                'title',
+                'artist',
+                'album',
+                'track_number',
+                'disc_number',
+                'mime_type',
+                'size_bytes',
+                'folder_id',
+                'folder_path',
+                'thumbnail_url',
+                'md5_checksum',
+                'drive_modified_time',
+                'updated_at',
+            ],
+            ['is_available' => '1']
+        );
         $upsertStmt = $this->pdo->prepare(
-            'INSERT INTO tracks (
+            "INSERT INTO tracks (
                 id, name, title, artist, album, track_number, disc_number, mime_type, size_bytes, duration_ms,
                 folder_id, folder_path, thumbnail_url, md5_checksum,
                 is_favorite, play_count, last_played_at, drive_modified_time,
@@ -790,22 +818,7 @@ final class SyncService
                 0, 0, NULL, ?,
                 1, ?, ?
             )
-            ON CONFLICT(id) DO UPDATE SET
-                name = excluded.name,
-                title = excluded.title,
-                artist = excluded.artist,
-                album = excluded.album,
-                track_number = excluded.track_number,
-                disc_number = excluded.disc_number,
-                mime_type = excluded.mime_type,
-                size_bytes = excluded.size_bytes,
-                folder_id = excluded.folder_id,
-                folder_path = excluded.folder_path,
-                thumbnail_url = excluded.thumbnail_url,
-                md5_checksum = excluded.md5_checksum,
-                drive_modified_time = excluded.drive_modified_time,
-                is_available = 1,
-                updated_at = excluded.updated_at'
+            {$trackUpsertClause}"
         );
 
         return $this->upsertTrackWithDiff(

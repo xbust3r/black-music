@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace BlackMusic\Services;
 
+use BlackMusic\Db\Dialect;
 use PDO;
 
 final class SettingsService
@@ -28,7 +29,7 @@ final class SettingsService
 
     public function get(string $key): ?string
     {
-        $stmt = $this->pdo->prepare('SELECT value, is_encrypted FROM settings WHERE key = ?');
+        $stmt = $this->pdo->prepare('SELECT value, is_encrypted FROM settings WHERE `key` = ?');
         $stmt->execute([$key]);
         $row = $stmt->fetch();
 
@@ -48,7 +49,7 @@ final class SettingsService
 
     public function has(string $key): bool
     {
-        $stmt = $this->pdo->prepare('SELECT 1 FROM settings WHERE key = ?');
+        $stmt = $this->pdo->prepare('SELECT 1 FROM settings WHERE `key` = ?');
         $stmt->execute([$key]);
         return $stmt->fetchColumn() !== false;
     }
@@ -61,20 +62,18 @@ final class SettingsService
             : $value;
         $now = gmdate('Y-m-d\TH:i:s\Z');
 
+        $upsertClause = Dialect::upsertClause($this->pdo, 'key', ['value', 'is_encrypted', 'updated_at']);
         $stmt = $this->pdo->prepare(
-            'INSERT INTO settings (key, value, is_encrypted, updated_at)
+            "INSERT INTO settings (`key`, value, is_encrypted, updated_at)
              VALUES (?, ?, ?, ?)
-             ON CONFLICT(key) DO UPDATE SET
-               value = excluded.value,
-               is_encrypted = excluded.is_encrypted,
-               updated_at = excluded.updated_at'
+             {$upsertClause}"
         );
         $stmt->execute([$key, $storedValue, $shouldEncrypt ? 1 : 0, $now]);
     }
 
     public function delete(string $key): void
     {
-        $stmt = $this->pdo->prepare('DELETE FROM settings WHERE key = ?');
+        $stmt = $this->pdo->prepare('DELETE FROM settings WHERE `key` = ?');
         $stmt->execute([$key]);
     }
 
@@ -87,7 +86,7 @@ final class SettingsService
             return;
         }
 
-        $stmt = $this->pdo->prepare('DELETE FROM settings WHERE key = ?');
+        $stmt = $this->pdo->prepare('DELETE FROM settings WHERE `key` = ?');
         foreach ($keys as $key) {
             $stmt->execute([$key]);
         }

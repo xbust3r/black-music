@@ -36,6 +36,15 @@ final readonly class Config
         public string $originProxySecret = '',
         public string $originProxyHeader = 'X-Origin-Verify',
         public bool $trustCfConnectingIp = false,
+        public string $dbDriver = 'sqlite',
+        public string $dbHost = '127.0.0.1',
+        public int $dbPort = 3306,
+        public string $dbDatabase = '',
+        public string $dbUsername = '',
+        public string $dbPassword = '',
+        public string $dbSocket = '',
+        public string $dbCharset = 'utf8mb4',
+        public string $dbSslCa = '',
     ) {}
 
     public function isDevelopment(): bool
@@ -269,6 +278,36 @@ final readonly class Config
         $trustCfRaw = strtolower($get('TRUST_CF_CONNECTING_IP', 'false'));
         $trustCfConnectingIp = in_array($trustCfRaw, ['1', 'true', 'yes', 'on'], true);
 
+        $rawDbDriver = strtolower($get('DB_DRIVER', 'sqlite'));
+        if ($rawDbDriver === 'mariadb') {
+            $rawDbDriver = 'mysql';
+        }
+        if (!in_array($rawDbDriver, ['sqlite', 'mysql'], true)) {
+            throw new RuntimeException('DB_DRIVER must be "sqlite" or "mysql"');
+        }
+
+        $dbHost = $get('DB_HOST', '127.0.0.1');
+        $rawDbPort = $get('DB_PORT', '3306');
+        $dbPort = filter_var($rawDbPort, FILTER_VALIDATE_INT);
+        if ($dbPort === false || $dbPort < 1 || $dbPort > 65535) {
+            $dbPort = 3306;
+        }
+        $dbDatabase = $get('DB_DATABASE', '');
+        $dbUsername = $get('DB_USERNAME', '');
+        $dbPassword = $get('DB_PASSWORD', '');
+        $dbSocket = $get('DB_SOCKET', '');
+        $dbCharset = $get('DB_CHARSET', 'utf8mb4');
+        if (preg_match('/^[a-zA-Z0-9_]{1,32}$/', $dbCharset) !== 1) {
+            $dbCharset = 'utf8mb4';
+        }
+        $dbSslCa = $get('DB_SSL_CA', '');
+
+        if ($rawDbDriver === 'mysql') {
+            if ($dbDatabase === '' || $dbUsername === '') {
+                throw new RuntimeException('DB_DATABASE and DB_USERNAME are required when DB_DRIVER=mysql');
+            }
+        }
+
         $sessionsDir = $storageDir . '/sessions';
         $logsDir = $storageDir . '/logs';
 
@@ -292,6 +331,15 @@ final readonly class Config
             originProxySecret: $originProxySecret,
             originProxyHeader: $originProxyHeader,
             trustCfConnectingIp: $trustCfConnectingIp,
+            dbDriver: $rawDbDriver,
+            dbHost: $dbHost,
+            dbPort: $dbPort,
+            dbDatabase: $dbDatabase,
+            dbUsername: $dbUsername,
+            dbPassword: $dbPassword,
+            dbSocket: $dbSocket,
+            dbCharset: $dbCharset,
+            dbSslCa: $dbSslCa,
         );
     }
 

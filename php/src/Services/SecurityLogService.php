@@ -37,14 +37,17 @@ final class SecurityLogService
         );
         $stmt->execute([$cleanType, $cleanIp, $cleanUa, $now]);
 
-        // Auto-prune keeping only the latest 100 security events
-        $pruneStmt = $this->pdo->prepare(
-            'DELETE FROM security_events
-             WHERE id NOT IN (
-                 SELECT id FROM security_events ORDER BY id DESC LIMIT ?
-             )'
+        // Auto-prune keeping only the latest 100 security events (portable across SQLite & MySQL/MariaDB)
+        $cutoffStmt = $this->pdo->prepare(
+            'SELECT id FROM security_events ORDER BY id DESC LIMIT 1 OFFSET ?'
         );
-        $pruneStmt->execute([self::MAX_RETAINED_EVENTS]);
+        $cutoffStmt->bindValue(1, self::MAX_RETAINED_EVENTS, PDO::PARAM_INT);
+        $cutoffStmt->execute();
+        $cutoffId = $cutoffStmt->fetchColumn();
+        if ($cutoffId !== false) {
+            $pruneStmt = $this->pdo->prepare('DELETE FROM security_events WHERE id <= ?');
+            $pruneStmt->execute([(int) $cutoffId]);
+        }
     }
 
     /**

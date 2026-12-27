@@ -3,21 +3,28 @@ declare(strict_types=1);
 
 namespace BlackMusic\Services;
 
+use BlackMusic\Db\Dialect;
 use BlackMusic\Http\HttpException;
 use PDO;
 
 final class LibraryService
 {
     private const SORT_COLUMN_MAP = [
-        'title' => 'title COLLATE NOCASE',
-        'artist' => 'artist COLLATE NOCASE',
-        'album' => 'album COLLATE NOCASE',
+        'title' => 'title',
+        'artist' => 'artist',
+        'album' => 'album',
         'playCount' => 'play_count',
         'lastPlayedAt' => 'last_played_at',
         'recent' => 'last_played_at',
         'sizeBytes' => 'size_bytes',
         'createdAt' => 'created_at',
         'modifiedAt' => 'drive_modified_time',
+    ];
+
+    private const TEXT_SORT_KEYS = [
+        'title' => true,
+        'artist' => true,
+        'album' => true,
     ];
 
     public function __construct(
@@ -76,14 +83,16 @@ final class LibraryService
         $conditions = ['is_available = 1'];
         $params = [];
 
+        $nocase = Dialect::collateNocase($this->pdo);
+
         if (isset($query['q']) && trim($query['q']) !== '') {
             $search = trim($query['q']);
             if (mb_strlen($search, 'UTF-8') > 200) {
                 throw new HttpException(400, 'INVALID_QUERY', 'Search query must be <= 200 characters');
             }
-            $escaped = str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $search);
+            $escaped = str_replace(['!', '%', '_'], ['!!', '!%', '!_'], $search);
             $like = '%' . $escaped . '%';
-            $conditions[] = "(title LIKE ? ESCAPE '\\' OR artist LIKE ? ESCAPE '\\' OR album LIKE ? ESCAPE '\\' OR name LIKE ? ESCAPE '\\')";
+            $conditions[] = "(title LIKE ? ESCAPE '!' OR artist LIKE ? ESCAPE '!' OR album LIKE ? ESCAPE '!' OR name LIKE ? ESCAPE '!')";
             $params[] = $like;
             $params[] = $like;
             $params[] = $like;
@@ -95,7 +104,7 @@ final class LibraryService
             if (mb_strlen($artist, 'UTF-8') > 200) {
                 throw new HttpException(400, 'INVALID_QUERY', 'Artist filter must be <= 200 characters');
             }
-            $conditions[] = 'artist = ? COLLATE NOCASE';
+            $conditions[] = "artist = ?{$nocase}";
             $params[] = $artist;
         }
 
@@ -104,7 +113,7 @@ final class LibraryService
             if (mb_strlen($album, 'UTF-8') > 200) {
                 throw new HttpException(400, 'INVALID_QUERY', 'Album filter must be <= 200 characters');
             }
-            $conditions[] = 'album = ? COLLATE NOCASE';
+            $conditions[] = "album = ?{$nocase}";
             $params[] = $album;
         }
 
@@ -122,10 +131,11 @@ final class LibraryService
 
         if ($sortKey === 'trackNumber') {
             $orderBySql = $orderDir === 'DESC'
-                ? 'COALESCE(disc_number, 1) DESC, CASE WHEN track_number IS NULL THEN 1 ELSE 0 END ASC, track_number DESC, name COLLATE NOCASE DESC, id ASC'
-                : 'COALESCE(disc_number, 1) ASC, CASE WHEN track_number IS NULL THEN 1 ELSE 0 END ASC, track_number ASC, name COLLATE NOCASE ASC, id ASC';
+                ? "COALESCE(disc_number, 1) DESC, CASE WHEN track_number IS NULL THEN 1 ELSE 0 END ASC, track_number DESC, name{$nocase} DESC, id ASC"
+                : "COALESCE(disc_number, 1) ASC, CASE WHEN track_number IS NULL THEN 1 ELSE 0 END ASC, track_number ASC, name{$nocase} ASC, id ASC";
         } else {
-            $orderCol = self::SORT_COLUMN_MAP[$sortKey] ?? self::SORT_COLUMN_MAP['title'];
+            $resolvedKey = isset(self::SORT_COLUMN_MAP[$sortKey]) ? $sortKey : 'title';
+            $orderCol = self::SORT_COLUMN_MAP[$resolvedKey] . (isset(self::TEXT_SORT_KEYS[$resolvedKey]) ? $nocase : '');
             $orderBySql = "{$orderCol} {$orderDir}, id ASC";
         }
 

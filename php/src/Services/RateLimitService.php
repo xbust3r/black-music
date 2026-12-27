@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace BlackMusic\Services;
 
+use BlackMusic\Db\Dialect;
 use PDO;
 
 final class RateLimitService
@@ -55,20 +56,22 @@ final class RateLimitService
         $now = $now ?? time();
         $maxRetry = 0;
 
-        $this->pdo->exec('BEGIN IMMEDIATE');
+        Dialect::beginWriteTransaction($this->pdo);
         $inTx = true;
         try {
+            $forUpdate = Dialect::forUpdate($this->pdo);
             $selectStmt = $this->pdo->prepare(
-                'SELECT attempts, first_attempt_at, locked_until FROM auth_rate_limits WHERE bucket_key = ?'
+                "SELECT attempts, first_attempt_at, locked_until FROM auth_rate_limits WHERE bucket_key = ?{$forUpdate}"
+            );
+            $upsertClause = Dialect::upsertClause(
+                $this->pdo,
+                'bucket_key',
+                ['attempts', 'first_attempt_at', 'locked_until', 'updated_at']
             );
             $upsertStmt = $this->pdo->prepare(
-                'INSERT INTO auth_rate_limits (bucket_key, attempts, first_attempt_at, locked_until, updated_at)
+                "INSERT INTO auth_rate_limits (bucket_key, attempts, first_attempt_at, locked_until, updated_at)
                  VALUES (?, ?, ?, ?, ?)
-                 ON CONFLICT(bucket_key) DO UPDATE SET
-                   attempts = excluded.attempts,
-                   first_attempt_at = excluded.first_attempt_at,
-                   locked_until = excluded.locked_until,
-                   updated_at = excluded.updated_at'
+                 {$upsertClause}"
             );
 
             foreach ($bucketKeys as $key) {
@@ -112,15 +115,11 @@ final class RateLimitService
             );
             $pruneStmt->execute([$now - self::CLEANUP_AGE_SECONDS, $now]);
 
-            $this->pdo->exec('COMMIT');
+            Dialect::commitWriteTransaction($this->pdo);
             $inTx = false;
         } catch (\Throwable $e) {
             if ($inTx) {
-                try {
-                    $this->pdo->exec('ROLLBACK');
-                } catch (\Throwable) {
-                    // Ignore rollback error if transaction already closed
-                }
+                Dialect::rollbackWriteTransaction($this->pdo);
             }
             throw $e;
         }

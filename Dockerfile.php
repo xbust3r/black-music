@@ -1,7 +1,8 @@
 FROM php:8.5-apache
 
-# Enable required Apache modules for front controller rewrites and security headers
-RUN a2enmod rewrite headers
+# Enable required Apache modules and optional MySQL/MariaDB PDO driver
+RUN a2enmod rewrite headers \
+    && docker-php-ext-install -j"$(nproc)" pdo_mysql
 
 # Configure Apache DocumentRoot to /var/www/html/public and hide server signature
 ENV APACHE_DOCUMENT_ROOT=/var/www/html/public

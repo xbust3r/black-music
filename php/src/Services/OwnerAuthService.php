@@ -5,6 +5,7 @@ namespace BlackMusic\Services;
 
 use BlackMusic\Config;
 use BlackMusic\Db\Database;
+use BlackMusic\Db\Dialect;
 use BlackMusic\Http\HttpException;
 use PDO;
 
@@ -54,36 +55,36 @@ final class OwnerAuthService
      */
     public function bumpSessionVersion(): int
     {
-        $this->pdo->exec('BEGIN IMMEDIATE');
+        Dialect::beginWriteTransaction($this->pdo);
         $inTx = true;
         try {
-            $stmt = $this->pdo->prepare('SELECT value FROM settings WHERE key = ?');
+            $forUpdate = Dialect::forUpdate($this->pdo);
+            $stmt = $this->pdo->prepare("SELECT value FROM settings WHERE `key` = ?{$forUpdate}");
             $stmt->execute([self::SESSION_VERSION_KEY]);
             $raw = $stmt->fetchColumn();
             $current = ($raw !== false && is_numeric($raw) && (int) $raw >= 1) ? (int) $raw : 1;
             $next = $current + 1;
             $now = gmdate('Y-m-d\TH:i:s\Z');
 
+            $upsertClause = Dialect::upsertClause(
+                $this->pdo,
+                'key',
+                ['value', 'updated_at'],
+                ['is_encrypted' => '0']
+            );
             $upsert = $this->pdo->prepare(
-                'INSERT INTO settings (key, value, is_encrypted, updated_at)
+                "INSERT INTO settings (`key`, value, is_encrypted, updated_at)
                  VALUES (?, ?, 0, ?)
-                 ON CONFLICT(key) DO UPDATE SET
-                   value = excluded.value,
-                   is_encrypted = 0,
-                   updated_at = excluded.updated_at'
+                 {$upsertClause}"
             );
             $upsert->execute([self::SESSION_VERSION_KEY, (string) $next, $now]);
 
-            $this->pdo->exec('COMMIT');
+            Dialect::commitWriteTransaction($this->pdo);
             $inTx = false;
             return $next;
         } catch (\Throwable $e) {
             if ($inTx) {
-                try {
-                    $this->pdo->exec('ROLLBACK');
-                } catch (\Throwable) {
-                    // Ignore rollback error if transaction already closed
-                }
+                Dialect::rollbackWriteTransaction($this->pdo);
             }
             throw $e;
         }
@@ -156,9 +157,10 @@ final class OwnerAuthService
         $hash = password_hash($password, $this->passwordAlgo());
         $now = gmdate('Y-m-d\TH:i:s\Z');
 
+        $insertIgnore = Dialect::insertIgnore($this->pdo);
         $stmt = $this->pdo->prepare(
-            'INSERT OR IGNORE INTO owners (id, username, password_hash, created_at, updated_at)
-             VALUES (1, ?, ?, ?, ?)'
+            "{$insertIgnore} owners (id, username, password_hash, created_at, updated_at)
+             VALUES (1, ?, ?, ?, ?)"
         );
         $stmt->execute([$username, $hash, $now, $now]);
 
@@ -571,13 +573,14 @@ final class OwnerAuthService
         $tokenVersion = 0;
         $username = '';
 
-        $this->pdo->exec('BEGIN IMMEDIATE');
+        Dialect::beginWriteTransaction($this->pdo);
         $inTx = true;
         try {
+            $forUpdate = Dialect::forUpdate($this->pdo);
             $stmt = $this->pdo->prepare(
-                'SELECT selector, validator_hash, owner_id, session_version, expires_at, rotated_at
+                "SELECT selector, validator_hash, owner_id, session_version, expires_at, rotated_at
                  FROM remember_tokens
-                 WHERE selector = ?'
+                 WHERE selector = ?{$forUpdate}"
             );
             $stmt->execute([$selector]);
             $row = $stmt->fetch();
@@ -637,15 +640,11 @@ final class OwnerAuthService
             );
             $prune->execute([$now, $graceCutoff]);
 
-            $this->pdo->exec('COMMIT');
+            Dialect::commitWriteTransaction($this->pdo);
             $inTx = false;
         } catch (\Throwable $e) {
             if ($inTx) {
-                try {
-                    $this->pdo->exec('ROLLBACK');
-                } catch (\Throwable) {
-                    // Ignore rollback error if transaction already closed
-                }
+                Dialect::rollbackWriteTransaction($this->pdo);
             }
             throw $e;
         }
@@ -691,18 +690,26 @@ final class OwnerAuthService
         );
         $insert->execute([$selector, $validatorHash, $ownerId, $sessionVersion, $expiresAt, $createdAt]);
 
-        // Keep at most MAX_REMEMBER_TOKENS (10) active unrotated device tokens (preserving active grace-window rows)
-        $pruneExcess = $this->pdo->prepare(
-            'DELETE FROM remember_tokens
+        // Keep at most MAX_REMEMBER_TOKENS (10) active unrotated device tokens (portable across SQLite & MySQL/MariaDB)
+        $excessStmt = $this->pdo->prepare(
+            'SELECT selector FROM remember_tokens
              WHERE rotated_at IS NULL
-               AND selector NOT IN (
-                   SELECT selector FROM remember_tokens
-                   WHERE rotated_at IS NULL
-                   ORDER BY expires_at DESC, rowid DESC
-                   LIMIT ?
-               )'
+             ORDER BY expires_at DESC, created_at DESC, selector DESC
+             LIMIT 1000 OFFSET ?'
         );
-        $pruneExcess->execute([self::MAX_REMEMBER_TOKENS]);
+        $excessStmt->bindValue(1, self::MAX_REMEMBER_TOKENS, PDO::PARAM_INT);
+        $excessStmt->execute();
+        $selectorsToPrune = [];
+        foreach ($excessStmt->fetchAll() as $row) {
+            if (is_array($row) && isset($row['selector'])) {
+                $selectorsToPrune[] = (string) $row['selector'];
+            }
+        }
+        if ($selectorsToPrune !== []) {
+            $placeholders = implode(', ', array_fill(0, count($selectorsToPrune), '?'));
+            $pruneExcess = $this->pdo->prepare("DELETE FROM remember_tokens WHERE selector IN ({$placeholders})");
+            $pruneExcess->execute($selectorsToPrune);
+        }
 
         $cookieValue = $selector . ':' . $validator;
         $this->lastIssuedRememberCookie = $cookieValue;

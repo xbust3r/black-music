@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace BlackMusic\Services;
 
+use BlackMusic\Db\Dialect;
 use BlackMusic\Http\HttpException;
 use PDO;
 
@@ -21,16 +22,17 @@ final class PlaylistService
      */
     public function listPlaylists(): array
     {
+        $nocase = Dialect::collateNocase($this->pdo);
         $rows = $this->pdo->query(
-            'SELECT
+            "SELECT
                 p.id, p.name, p.description, p.cover_color, p.created_at, p.updated_at,
                 COUNT(t.id) AS track_count,
                 COALESCE(SUM(COALESCE(t.duration_ms, 0)), 0) AS total_duration_ms
              FROM playlists p
              LEFT JOIN playlist_tracks pt ON pt.playlist_id = p.id
              LEFT JOIN tracks t ON t.id = pt.track_id AND t.is_available = 1
-             GROUP BY p.id
-             ORDER BY p.updated_at DESC, p.name COLLATE NOCASE ASC'
+             GROUP BY p.id, p.name, p.description, p.cover_color, p.created_at, p.updated_at
+             ORDER BY p.updated_at DESC, p.name{$nocase} ASC"
         )->fetchAll();
 
         $out = [];
@@ -234,7 +236,7 @@ final class PlaylistService
              LEFT JOIN playlist_tracks pt ON pt.playlist_id = p.id
              LEFT JOIN tracks t ON t.id = pt.track_id AND t.is_available = 1
              WHERE p.id = ?
-             GROUP BY p.id'
+             GROUP BY p.id, p.name, p.description, p.cover_color, p.created_at, p.updated_at'
         );
         $stmt->execute([$id]);
         $row = $stmt->fetch();
