@@ -4,6 +4,7 @@ import {
   ArrowRight,
   Clock,
   Disc3,
+  Download,
   HardDrive,
   Heart,
   Play,
@@ -20,11 +21,15 @@ import { formatDuration, formatRelativeTime, formatTotalDuration, getGreeting } 
 
 export const HomePage: React.FC = () => {
   const { authStatus, tracks, history, playlists, stats, demoMode, setDemoMode } = useLibrary();
-  const { currentTrack, isPlaying, playTrack, playList, togglePlay } = usePlayer();
+  const { currentTrack, isPlaying, cachedTrackIds, playTrack, playList, togglePlay } = usePlayer();
   const viewportLayout = useViewportLayout();
   const isLandscapePhone = viewportLayout === 'mobile-landscape';
 
   const favoriteTracks = tracks.filter((t) => t.isFavorite).slice(0, 6);
+  const downloadedCount = tracks.reduce(
+    (acc, t) => (!t.isDemo && cachedTrackIds.has(t.id) ? acc + 1 : acc),
+    0
+  );
   const recentItems = history.slice(0, 6);
   const needsSetup = !demoMode && (!authStatus.authenticated || !authStatus.selectedFolder);
 
@@ -129,7 +134,7 @@ export const HomePage: React.FC = () => {
       {/* Apple Music / Spotify-inspired Direct Library Shortcuts */}
       <section
         className={`grid gap-3 ${
-          isLandscapePhone ? 'grid-cols-4' : 'grid-cols-2 lg:grid-cols-4'
+          isLandscapePhone ? 'grid-cols-5' : 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-5'
         }`}
       >
         <Link
@@ -164,6 +169,22 @@ export const HomePage: React.FC = () => {
           <p className="mt-0.5 truncate text-[11px] text-[#9CA3AF]">
             {stats.totalTracks} canciones totales
           </p>
+        </Link>
+
+        <Link
+          to="/downloads"
+          className={`group rounded-2xl border border-white/[0.08] bg-[#0D1426]/80 backdrop-blur-sm transition hover:border-[#00FF66]/45 hover:bg-[#121C36] ${
+            isLandscapePhone ? 'p-3' : 'p-4'
+          }`}
+        >
+          <div className="flex items-center justify-between text-[#9CA3AF]">
+            <span className="text-xs font-medium group-hover:text-white">Descargadas</span>
+            <Download size={15} className="text-[#00FF66]" />
+          </div>
+          <p className={`mt-1.5 font-mono font-bold text-white ${isLandscapePhone ? 'text-xl' : 'text-2xl'}`}>
+            {downloadedCount}
+          </p>
+          <p className="mt-0.5 truncate text-[11px] text-[#9CA3AF]">En caché local</p>
         </Link>
 
         <Link

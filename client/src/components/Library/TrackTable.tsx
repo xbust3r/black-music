@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ArrowDown, ArrowUp, Clock3, Disc3, Download, Heart, Loader2, Pause, Play, Zap } from 'lucide-react';
+import { ArrowDown, ArrowUp, Clock3, Disc3, Download, Heart, Loader2, Pause, Play, Trash2, Zap } from 'lucide-react';
 import { useLibrary } from '../../context/LibraryContext';
 import { useOwnerAuth } from '../../context/OwnerAuthContext';
 import { usePlayer } from '../../context/PlayerContext';
@@ -25,6 +25,7 @@ interface TrackTableProps {
   showTrackNumber?: boolean;
   playedAtMap?: Record<string, string>;
   onRemoveFromPlaylist?: (trackId: string) => void;
+  onRemoveFromCache?: (track: Track) => void;
   onOpenNewPlaylist?: (track: Track) => void;
   onSelectArtist?: (artist: string) => void;
   onSelectAlbum?: (album: string, artist: string) => void;
@@ -41,6 +42,7 @@ export const TrackTable: React.FC<TrackTableProps> = ({
   showTrackNumber = false,
   playedAtMap,
   onRemoveFromPlaylist,
+  onRemoveFromCache,
   onOpenNewPlaylist,
   onSelectArtist,
   onSelectAlbum,
@@ -295,9 +297,23 @@ export const TrackTable: React.FC<TrackTableProps> = ({
                       <span
                         title="En caché local (0 KB de tráfico)"
                         aria-label="En caché local"
-                        className="inline-flex shrink-0 items-center text-[#00FF66]/85"
+                        className="inline-flex shrink-0 items-center gap-1 text-[#00FF66]/85"
                       >
                         <Zap size={12} className="fill-[#00FF66]/25" />
+                        {onRemoveFromCache && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onRemoveFromCache(track);
+                            }}
+                            title="Quitar del caché local"
+                            aria-label={`Quitar ${track.title} del caché local`}
+                            className="rounded p-0.5 text-[#9CA3AF] transition hover:bg-rose-500/15 hover:text-rose-300"
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        )}
                       </span>
                     ) : canDownloadOffline ? (
                       <button

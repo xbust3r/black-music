@@ -1,6 +1,6 @@
 import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { useOutletContext, useSearchParams } from 'react-router-dom';
-import { ArrowDown, ArrowLeft, ArrowUp, Disc3, Play, Shuffle, User, X, Zap } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowUp, Disc3, Download, Play, Shuffle, User, X } from 'lucide-react';
 import type { AppShellOutletContext } from '../components/Layout/AppShell';
 import { OfflineDownloadButton } from '../components/Library/OfflineDownloadButton';
 import { TrackTable } from '../components/Library/TrackTable';
@@ -413,7 +413,7 @@ export const LibraryPage: React.FC = () => {
               { id: 'all', label: 'Todas' },
               {
                 id: 'offline',
-                label: `Sin conexión${offlineCount > 0 ? ` (${offlineCount})` : ''}`,
+                label: `Descargadas${offlineCount > 0 ? ` (${offlineCount})` : ''}`,
               },
               { id: 'artist', label: 'Por Artista' },
               { id: 'album', label: 'Por Álbum' },
@@ -433,7 +433,7 @@ export const LibraryPage: React.FC = () => {
                     : 'border border-white/10 bg-[#0D1426] text-zinc-300 hover:border-[#0066FF]/50 hover:text-white'
                 }`}
               >
-                {chip.id === 'offline' && <Zap size={12} />}
+                {chip.id === 'offline' && <Download size={12} />}
                 <span>{chip.label}</span>
               </button>
             );

@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { useLibrary } from '../../context/LibraryContext';
 import { useOwnerAuth } from '../../context/OwnerAuthContext';
+import { usePlayer } from '../../context/PlayerContext';
 import { usePwaInstall } from '../../hooks/usePwaInstall';
 import { getMonogram } from '../../utils/format';
 import { SaenzLogo } from '../Brand/SaenzLogo';
@@ -27,15 +28,22 @@ const NAV_ITEMS = [
   { to: '/', label: 'Inicio', icon: Home, end: true },
   { to: '/library', label: 'Biblioteca', icon: Library, end: false },
   { to: '/favorites', label: 'Favoritos', icon: Heart, end: false },
+  { to: '/downloads', label: 'Descargadas', icon: Download, end: false },
   { to: '/recent', label: 'Recientes', icon: Clock, end: false },
   { to: '/settings', label: 'Configuración', icon: Settings, end: false },
 ];
 
 export const Sidebar: React.FC<SidebarProps> = ({ onCreatePlaylist }) => {
-  const { authStatus, playlists, demoMode, setDemoMode, stats } = useLibrary();
+  const { authStatus, playlists, demoMode, setDemoMode, stats, tracks } = useLibrary();
+  const { cachedTrackIds } = usePlayer();
   const ownerAuth = useOwnerAuth();
   const { canInstall, isInstalled, promptInstall } = usePwaInstall();
   const [loggingOut, setLoggingOut] = useState(false);
+
+  const downloadedCount = tracks.reduce(
+    (acc, t) => (!t.isDemo && cachedTrackIds.has(t.id) ? acc + 1 : acc),
+    0
+  );
 
   const handleOwnerLogout = async () => {
     if (loggingOut) return;
@@ -97,6 +105,11 @@ export const Sidebar: React.FC<SidebarProps> = ({ onCreatePlaylist }) => {
                     {to === '/favorites' && stats.totalFavorites > 0 && (
                       <span className="rounded-full bg-[#0066FF]/15 px-2 py-0.5 font-mono text-[10px] text-[#93C5FD]">
                         {stats.totalFavorites}
+                      </span>
+                    )}
+                    {to === '/downloads' && downloadedCount > 0 && (
+                      <span className="rounded-full bg-[#00FF66]/15 px-2 py-0.5 font-mono text-[10px] text-[#00FF66]">
+                        {downloadedCount}
                       </span>
                     )}
                   </>

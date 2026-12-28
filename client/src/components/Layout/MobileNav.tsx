@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { useLibrary } from '../../context/LibraryContext';
 import { useOwnerAuth } from '../../context/OwnerAuthContext';
+import { usePlayer } from '../../context/PlayerContext';
 import { usePwaInstall } from '../../hooks/usePwaInstall';
 import { getMonogram } from '../../utils/format';
 import { SaenzLogo } from '../Brand/SaenzLogo';
@@ -33,7 +34,8 @@ export const MobileNav: React.FC<MobileNavProps> = ({
   onPlaylistsDrawerOpenChange,
   onCreatePlaylist,
 }) => {
-  const { authStatus, playlists, demoMode, setDemoMode } = useLibrary();
+  const { authStatus, playlists, demoMode, setDemoMode, tracks } = useLibrary();
+  const { cachedTrackIds } = usePlayer();
   const ownerAuth = useOwnerAuth();
   const { canInstall, isInstalled, promptInstall } = usePwaInstall();
   const location = useLocation();
@@ -41,6 +43,10 @@ export const MobileNav: React.FC<MobileNavProps> = ({
 
   const isPlaylistsRoute = location.pathname.startsWith('/playlists/');
   const isRail = mode === 'rail';
+  const downloadedCount = tracks.reduce(
+    (acc, t) => (!t.isDemo && cachedTrackIds.has(t.id) ? acc + 1 : acc),
+    0
+  );
 
   const handleOwnerLogout = async () => {
     if (loggingOut) return;
@@ -117,6 +123,21 @@ export const MobileNav: React.FC<MobileNavProps> = ({
               >
                 <Heart size={17} />
                 <span>Favoritos</span>
+              </NavLink>
+
+              <NavLink
+                to="/downloads"
+                onClick={() => onPlaylistsDrawerOpenChange(false)}
+                className={({ isActive }) =>
+                  `flex w-full flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-[9px] font-medium transition ${
+                    isActive && !playlistsDrawerOpen
+                      ? 'bg-[#00FF66]/15 text-[#00FF66]'
+                      : 'text-[#9CA3AF] hover:bg-white/[0.04] hover:text-white'
+                  }`
+                }
+              >
+                <Download size={17} />
+                <span>Caché</span>
               </NavLink>
 
               <button
@@ -293,20 +314,44 @@ export const MobileNav: React.FC<MobileNavProps> = ({
 
             {/* Playlists list & quick links */}
             <div className="flex-1 overflow-y-auto px-4 py-3 space-y-3">
-              <NavLink
-                to="/recent"
-                onClick={() => onPlaylistsDrawerOpenChange(false)}
-                className={({ isActive }) =>
-                  `flex items-center gap-3 rounded-xl border border-white/[0.08] px-3.5 py-2.5 text-sm font-medium transition ${
-                    isActive
-                      ? 'bg-[#121C36] text-[#2B82FF]'
-                      : 'bg-[#121C36]/55 text-zinc-200 hover:bg-[#121C36]'
-                  }`
-                }
-              >
-                <Clock size={16} className="text-[#2B82FF]" />
-                <span>Escuchado recientemente</span>
-              </NavLink>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <NavLink
+                  to="/downloads"
+                  onClick={() => onPlaylistsDrawerOpenChange(false)}
+                  className={({ isActive }) =>
+                    `flex items-center justify-between gap-2 rounded-xl border border-white/[0.08] px-3.5 py-2.5 text-sm font-medium transition ${
+                      isActive
+                        ? 'border-[#00FF66]/40 bg-[#121C36] text-[#00FF66]'
+                        : 'bg-[#121C36]/55 text-zinc-200 hover:bg-[#121C36]'
+                    }`
+                  }
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Download size={16} className="text-[#00FF66]" />
+                    <span>Descargadas</span>
+                  </span>
+                  {downloadedCount > 0 && (
+                    <span className="rounded-full bg-[#00FF66]/15 px-2 py-0.5 font-mono text-[11px] text-[#00FF66]">
+                      {downloadedCount}
+                    </span>
+                  )}
+                </NavLink>
+
+                <NavLink
+                  to="/recent"
+                  onClick={() => onPlaylistsDrawerOpenChange(false)}
+                  className={({ isActive }) =>
+                    `flex items-center gap-2.5 rounded-xl border border-white/[0.08] px-3.5 py-2.5 text-sm font-medium transition ${
+                      isActive
+                        ? 'bg-[#121C36] text-[#2B82FF]'
+                        : 'bg-[#121C36]/55 text-zinc-200 hover:bg-[#121C36]'
+                    }`
+                  }
+                >
+                  <Clock size={16} className="text-[#2B82FF]" />
+                  <span>Escuchado recientemente</span>
+                </NavLink>
+              </div>
 
               {playlists.length === 0 ? (
                 <button

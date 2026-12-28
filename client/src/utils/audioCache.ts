@@ -1382,6 +1382,20 @@ export async function cacheMultipleTracks(
   return { cached, skipped, failed, budgetReached };
 }
 
+export async function removeCachedTrack(trackId: string): Promise<boolean> {
+  const db = await openCacheDb();
+  if (!db) return false;
+  try {
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    tx.objectStore(STORE_NAME).delete(trackId);
+    await txDone(tx);
+    notifyListeners();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function clearAudioCache(options?: {
   clearOfflineSnapshot?: boolean;
 }): Promise<void> {

@@ -7,6 +7,7 @@ import { AppShell } from './components/Layout/AppShell';
 import { LibraryProvider } from './context/LibraryContext';
 import { OwnerAuthProvider, useOwnerAuth } from './context/OwnerAuthContext';
 import { PlayerProvider } from './context/PlayerContext';
+import { DownloadsPage } from './pages/DownloadsPage';
 import { FavoritesPage } from './pages/FavoritesPage';
 import { HomePage } from './pages/HomePage';
 import { LibraryPage } from './pages/LibraryPage';
@@ -45,6 +46,7 @@ const AppGate: React.FC = () => {
             <Route path="/" element={<HomePage />} />
             <Route path="/library" element={<LibraryPage />} />
             <Route path="/favorites" element={<FavoritesPage />} />
+            <Route path="/downloads" element={<DownloadsPage />} />
             <Route path="/recent" element={<RecentPage />} />
             <Route path="/playlists/:id" element={<PlaylistPage />} />
             <Route path="/settings" element={<SettingsPage />} />
