@@ -93,6 +93,39 @@ impl DiskCache {
         None
     }
 
+    /// Returns cached audio path only if its file size matches expected_size_bytes (when known).
+    /// Automatically purges previously truncated partial files (e.g. 2 MiB chunks) so they re-download cleanly.
+    pub fn find_valid_cached_audio(&self, track_id: &str, expected_size_bytes: u64) -> Option<PathBuf> {
+        let path = self.find_cached_audio(track_id)?;
+        if expected_size_bytes > 0 {
+            if let Ok(meta) = fs::metadata(&path) {
+                if meta.len() < expected_size_bytes {
+                    let _ = fs::remove_file(&path);
+                    return None;
+                }
+            }
+        }
+        Some(path)
+    }
+
+    /// Purges any incomplete/truncated cached files against known track metadata sizes.
+    pub fn purge_truncated_files(&self, tracks: &[crate::models::Track]) -> usize {
+        let mut removed = 0usize;
+        for t in tracks {
+            if t.size_bytes == 0 {
+                continue;
+            }
+            if let Some(path) = self.find_cached_audio(&t.id) {
+                if let Ok(meta) = fs::metadata(&path) {
+                    if meta.len() < t.size_bytes && fs::remove_file(&path).is_ok() {
+                        removed += 1;
+                    }
+                }
+            }
+        }
+        removed
+    }
+
     pub fn list_cached_track_ids(&self) -> HashSet<String> {
         let mut ids = HashSet::new();
         if let Ok(entries) = fs::read_dir(&self.audio_dir) {

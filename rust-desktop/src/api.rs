@@ -6,7 +6,10 @@ use std::time::Duration;
 
 use reqwest::blocking::{Client, Response};
 use reqwest::cookie::Jar;
-use reqwest::header::{HeaderMap, HeaderValue, CONTENT_TYPE, ORIGIN, SET_COOKIE, USER_AGENT};
+use reqwest::header::{
+    HeaderMap, HeaderValue, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, ORIGIN, RANGE, SET_COOKIE,
+    USER_AGENT,
+};
 use reqwest::Url;
 
 use crate::cache::DiskCache;
@@ -326,13 +329,14 @@ impl ApiClient {
     where
         F: FnMut(f32),
     {
-        if let Some(existing) = cache.find_cached_audio(&track.id) {
+        if let Some(existing) = cache.find_valid_cached_audio(&track.id, track.size_bytes) {
             on_progress(1.0);
             return Ok(existing);
         }
 
         let target = cache.audio_path_for(&track.id, &track.mime_type, &track.name);
         let part = target.with_extension("part");
+        let _ = fs::remove_file(&part);
 
         let stream_path = if track.stream_url.starts_with('/') {
             track.stream_url.clone()
@@ -341,49 +345,164 @@ impl ApiClient {
         };
         let url = format!("{}{}", self.base_url, stream_path);
 
-        let mut resp = self
-            .http
-            .get(&url)
-            .headers(self.default_headers(false))
-            .timeout(Duration::from_secs(300))
-            .send()
-            .map_err(|e| format!("Error descargando audio: {e}"))?;
-
-        self.capture_remember_cookie(&resp);
-
-        if !resp.status().is_success() {
-            return Err(format!("No se pudo transmitir audio (HTTP {})", resp.status().as_u16()));
-        }
-
-        let total = resp.content_length().or(if track.size_bytes > 0 {
+        let mut file = File::create(&part).map_err(|e| format!("Error creando archivo caché: {e}"))?;
+        let mut buf = [0u8; 64 * 1024];
+        let mut offset: u64 = 0;
+        let mut total_expected: Option<u64> = if track.size_bytes > 0 {
             Some(track.size_bytes)
         } else {
             None
-        });
+        };
 
-        let mut file = File::create(&part).map_err(|e| format!("Error creando archivo caché: {e}"))?;
-        let mut buf = [0u8; 32 * 1024];
-        let mut downloaded = 0u64;
+        // Backend caps each /api/stream/:id response to 2 MiB (HTTP 206 Partial Content).
+        // Loop Range requests until the entire audio file is downloaded and byte-verified.
+        const MAX_CHUNKS: usize = 256; // up to 512 MiB lossless FLAC
+        for _chunk_idx in 0..MAX_CHUNKS {
+            let mut attempt = 0;
+            let chunk_outcome = loop {
+                attempt += 1;
+                let mut headers = self.default_headers(false);
+                if let Ok(hv) = HeaderValue::from_str(&format!("bytes={offset}-")) {
+                    headers.insert(RANGE, hv);
+                }
 
-        loop {
-            let n = resp.read(&mut buf).map_err(|e| {
-                let _ = fs::remove_file(&part);
-                format!("Descarga interrumpida: {e}")
-            })?;
-            if n == 0 {
+                let resp_res = self
+                    .http
+                    .get(&url)
+                    .headers(headers)
+                    .timeout(Duration::from_secs(90))
+                    .send();
+
+                match resp_res {
+                    Ok(resp) => break Ok(resp),
+                    Err(e) if attempt < 3 => {
+                        std::thread::sleep(Duration::from_millis(350 * attempt as u64));
+                        let _ = e;
+                    }
+                    Err(e) => break Err(format!("Error descargando audio: {e}")),
+                }
+            };
+
+            let mut resp = match chunk_outcome {
+                Ok(r) => r,
+                Err(err) => {
+                    let _ = fs::remove_file(&part);
+                    return Err(err);
+                }
+            };
+
+            self.capture_remember_cookie(&resp);
+            let status = resp.status();
+
+            if status == reqwest::StatusCode::OK {
+                // Full file returned in one 200 OK response
+                let expected_len = resp
+                    .headers()
+                    .get(CONTENT_LENGTH)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.trim().parse::<u64>().ok())
+                    .or(total_expected);
+
+                let mut written = 0u64;
+                loop {
+                    let n = resp.read(&mut buf).map_err(|e| {
+                        let _ = fs::remove_file(&part);
+                        format!("Descarga interrumpida: {e}")
+                    })?;
+                    if n == 0 {
+                        break;
+                    }
+                    file.write_all(&buf[..n]).map_err(|e| {
+                        let _ = fs::remove_file(&part);
+                        format!("Error guardando audio en disco: {e}")
+                    })?;
+                    written += n as u64;
+                    if let Some(tot) = expected_len {
+                        if tot > 0 {
+                            on_progress((written as f32 / tot as f32).clamp(0.0, 1.0));
+                        }
+                    }
+                }
+
+                if let Some(exp) = expected_len {
+                    if written < exp {
+                        let _ = fs::remove_file(&part);
+                        return Err(format!(
+                            "Descarga incompleta ({written} de {exp} bytes). Intenta nuevamente."
+                        ));
+                    }
+                }
+                offset = written;
+                total_expected = Some(written);
                 break;
             }
-            file.write_all(&buf[..n]).map_err(|e| {
-                let _ = fs::remove_file(&part);
-                format!("Error guardando audio en disco: {e}")
-            })?;
-            downloaded += n as u64;
-            if let Some(tot) = total {
-                if tot > 0 {
-                    on_progress((downloaded as f32 / tot as f32).clamp(0.0, 1.0));
+
+            if status == reqwest::StatusCode::PARTIAL_CONTENT {
+                let cr_header = resp
+                    .headers()
+                    .get(CONTENT_RANGE)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+
+                let Some((range_start, range_end, range_total)) = parse_content_range(cr_header)
+                else {
+                    let _ = fs::remove_file(&part);
+                    return Err("Respuesta 206 sin encabezado Content-Range válido.".to_string());
+                };
+
+                if range_start != offset || range_end < range_start || range_total == 0 {
+                    let _ = fs::remove_file(&part);
+                    return Err("Rango de bytes inconsistente recibido del servidor.".to_string());
                 }
+
+                total_expected = Some(range_total);
+                let expected_chunk_len = range_end - range_start + 1;
+                let mut chunk_read = 0u64;
+
+                loop {
+                    let n = resp.read(&mut buf).map_err(|e| {
+                        let _ = fs::remove_file(&part);
+                        format!("Descarga interrumpida en bloque: {e}")
+                    })?;
+                    if n == 0 {
+                        break;
+                    }
+                    file.write_all(&buf[..n]).map_err(|e| {
+                        let _ = fs::remove_file(&part);
+                        format!("Error guardando audio en disco: {e}")
+                    })?;
+                    chunk_read += n as u64;
+                    on_progress(((offset + chunk_read) as f32 / range_total as f32).clamp(0.0, 1.0));
+                }
+
+                if chunk_read != expected_chunk_len {
+                    let _ = fs::remove_file(&part);
+                    return Err(format!(
+                        "Bloque incompleto ({chunk_read} de {expected_chunk_len} bytes). Reintenta."
+                    ));
+                }
+
+                offset = range_end + 1;
+                if offset >= range_total {
+                    break;
+                }
+                continue;
+            }
+
+            let _ = fs::remove_file(&part);
+            return Err(format!(
+                "No se pudo transmitir audio (HTTP {})",
+                status.as_u16()
+            ));
+        }
+
+        if let Some(exp) = total_expected {
+            if offset < exp || offset == 0 {
+                let _ = fs::remove_file(&part);
+                return Err("La descarga no se completó por completo.".to_string());
             }
         }
+
         file.flush().map_err(|e| e.to_string())?;
         drop(file);
 
@@ -438,5 +557,34 @@ impl ApiClient {
             remember_cookie_name: cookie.as_ref().map(|(k, _)| k.clone()),
             remember_cookie_value: cookie.as_ref().map(|(_, v)| v.clone()),
         }
+    }
+}
+
+/// Parses HTTP `Content-Range: bytes <start>-<end>/<total>`.
+fn parse_content_range(header: &str) -> Option<(u64, u64, u64)> {
+    let rest = header.trim().strip_prefix("bytes ")?;
+    let (range_part, total_part) = rest.split_once('/')?;
+    let (start_s, end_s) = range_part.split_once('-')?;
+    let start = start_s.trim().parse::<u64>().ok()?;
+    let end = end_s.trim().parse::<u64>().ok()?;
+    let total = total_part.trim().parse::<u64>().ok()?;
+    Some((start, end, total))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_content_range;
+
+    #[test]
+    fn parses_valid_content_range_headers() {
+        assert_eq!(
+            parse_content_range("bytes 0-2097151/8450000"),
+            Some((0, 2097151, 8450000))
+        );
+        assert_eq!(
+            parse_content_range("bytes 2097152-4194303/8450000"),
+            Some((2097152, 4194303, 8450000))
+        );
+        assert_eq!(parse_content_range("bytes 0-100/*"), None);
     }
 }

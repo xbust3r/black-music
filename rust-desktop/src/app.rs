@@ -552,7 +552,7 @@ impl BlackMusicApp {
         self.play_request_seq = self.play_request_seq.wrapping_add(1);
         let req_id = self.play_request_seq;
 
-        if let Some(local_path) = self.cache.find_cached_audio(&track.id) {
+        if let Some(local_path) = self.cache.find_valid_cached_audio(&track.id, track.size_bytes) {
             self.loading_track_id = None;
             self.audio.play_file(local_path, fallback_secs);
             if let Some(api) = self.api.clone() {
@@ -562,6 +562,8 @@ impl BlackMusicApp {
             }
             return;
         }
+        // If a truncated cached file was purged above, immediately sync cached_ids
+        self.refresh_cache_index();
 
         if self.offline_mode {
             self.set_toast(
@@ -809,6 +811,7 @@ impl BlackMusicApp {
                     self.playlists = playlists.clone();
                     self.history = history.clone();
                     self.stats = stats.clone();
+                    self.cache.purge_truncated_files(&self.tracks);
                     self.refresh_cache_index();
 
                     let now_unix = SystemTime::now()
