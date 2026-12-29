@@ -21,6 +21,8 @@ dist/
 build/
 coverage/
 *.tsbuildinfo
+rust-desktop/target/
+rust-desktop/dist/
 
 # PHP 8.5 Packaging, Built SPA Assets & Runtime Storage
 deploy-php/
