@@ -304,6 +304,10 @@ final class AppStore: ObservableObject {
             let loadedHistory = await historyReq ?? []
             let loadedStats = await statsReq ?? LibraryStats()
 
+            // Persist any rotated remember-me cookie immediately
+            let updatedSession = await api.buildPersistedSession(username: loggedInUser)
+            cache.saveSession(updatedSession)
+
             tracks = loadedTracks
             playlists = loadedPlaylists
             history = loadedHistory
@@ -322,6 +326,11 @@ final class AppStore: ObservableObject {
             )
             cache.saveSnapshot(snap)
             hasOfflineSnapshot = true
+        } catch let ApiError.http(code, msg) where code == 401 {
+            // Session expired on server -> clear stale cookie and ask user to re-login
+            cache.clearSessionCookie()
+            isAuthenticated = false
+            authError = "Tu sesión expiró (\(msg)). Inicia sesión nuevamente."
         } catch {
             showToast(error.localizedDescription, isError: true)
         }

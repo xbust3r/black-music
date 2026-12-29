@@ -23,7 +23,7 @@ actor ApiClient {
     let origin: String
     private let parsedBaseURL: URL
     private let session: URLSession
-    private let cookieStorage: HTTPCookieStorage
+    private var cookieJar: [String: String] = [:]
     private var csrfToken: String?
     private var rememberCookie: (name: String, value: String)?
 
@@ -44,31 +44,19 @@ actor ApiClient {
         self.parsedBaseURL = url
         self.rememberCookie = persistedCookie
 
+        if let persistedCookie, !persistedCookie.value.isEmpty {
+            self.cookieJar[persistedCookie.name] = persistedCookie.value
+        }
+
         let config = URLSessionConfiguration.ephemeral
-        let storage = HTTPCookieStorage()
-        storage.cookieAcceptPolicy = .always
-        config.httpCookieStorage = storage
-        config.httpShouldSetCookies = true
+        // Manage cookies explicitly in `cookieJar` so macOS never drops PHPSESSID
+        // or __Host- prefixed cookies across requests.
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
         config.timeoutIntervalForRequest = 45
         config.timeoutIntervalForResource = 180
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
 
-        if let persistedCookie, !persistedCookie.value.isEmpty {
-            var props: [HTTPCookiePropertyKey: Any] = [
-                .domain: host,
-                .path: "/",
-                .name: persistedCookie.name,
-                .value: persistedCookie.value
-            ]
-            if scheme == "https" {
-                props[.secure] = "TRUE"
-            }
-            if let cookie = HTTPCookie(properties: props) {
-                storage.setCookie(cookie)
-            }
-        }
-
-        self.cookieStorage = storage
         self.session = URLSession(configuration: config)
     }
 
@@ -94,8 +82,16 @@ actor ApiClient {
         }
         var req = URLRequest(url: url, timeoutInterval: timeout)
         req.httpMethod = method
+        req.httpShouldHandleCookies = false
         req.setValue("BlackMusicMac/1.0 (macOS; SwiftUI)", forHTTPHeaderField: "User-Agent")
         req.setValue(origin, forHTTPHeaderField: "Origin")
+        if !cookieJar.isEmpty {
+            let cookieHeader = cookieJar
+                .sorted(by: { $0.key < $1.key })
+                .map { "\($0.key)=\($0.value)" }
+                .joined(separator: "; ")
+            req.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
+        }
         if includeCSRF, let csrf = csrfToken, !csrf.isEmpty {
             req.setValue(csrf, forHTTPHeaderField: "X-CSRF-Token")
         }
@@ -109,28 +105,26 @@ actor ApiClient {
         return req
     }
 
-    private func captureRememberCookie(from response: HTTPURLResponse) {
-        if let cookies = cookieStorage.cookies(for: parsedBaseURL) {
-            for c in cookies where c.name == "__Host-bm_remember" || c.name == "bm_remember" {
-                if c.value.isEmpty {
-                    rememberCookie = nil
-                } else {
-                    rememberCookie = (c.name, c.value)
-                }
-            }
-        }
-        // Also parse Set-Cookie directly in case __Host- prefix is stripped or scoped strictly
+    private func captureCookies(from response: HTTPURLResponse) {
+        let responseURL = response.url ?? parsedBaseURL
+        var stringHeaders: [String: String] = [:]
         for (rawKey, rawVal) in response.allHeaderFields {
-            guard String(describing: rawKey).lowercased() == "set-cookie" else { continue }
-            let header = String(describing: rawVal)
-            for part in header.components(separatedBy: ",") {
-                let first = part.split(separator: ";").first?.trimmingCharacters(in: .whitespaces) ?? ""
-                if let eq = first.firstIndex(of: "=") {
-                    let name = String(first[..<eq]).trimmingCharacters(in: .whitespaces)
-                    let value = String(first[first.index(after: eq)...]).trimmingCharacters(in: .whitespaces)
-                    if name == "__Host-bm_remember" || name == "bm_remember" {
-                        rememberCookie = value.isEmpty ? nil : (name, value)
-                    }
+            stringHeaders[String(describing: rawKey)] = String(describing: rawVal)
+        }
+
+        let parsed = HTTPCookie.cookies(withResponseHeaderFields: stringHeaders, for: responseURL)
+        let now = Date()
+        for cookie in parsed {
+            let expired = cookie.expiresDate.map { $0 <= now } ?? false
+            if expired || cookie.value.isEmpty || cookie.value.lowercased() == "deleted" {
+                cookieJar.removeValue(forKey: cookie.name)
+                if cookie.name == "__Host-bm_remember" || cookie.name == "bm_remember" {
+                    rememberCookie = nil
+                }
+            } else {
+                cookieJar[cookie.name] = cookie.value
+                if cookie.name == "__Host-bm_remember" || cookie.name == "bm_remember" {
+                    rememberCookie = (cookie.name, cookie.value)
                 }
             }
         }
@@ -148,7 +142,7 @@ actor ApiClient {
         guard let http = response as? HTTPURLResponse else {
             throw ApiError.network("Respuesta inválida del servidor.")
         }
-        captureRememberCookie(from: http)
+        captureCookies(from: http)
 
         guard (200...299).contains(http.statusCode) else {
             if let envelope = try? JSONDecoder().decode(ApiErrorEnvelope.self, from: data) {
@@ -204,6 +198,7 @@ actor ApiClient {
         }
         rememberCookie = nil
         csrfToken = nil
+        cookieJar.removeAll()
     }
 
     // MARK: - Library Endpoints
@@ -371,7 +366,7 @@ actor ApiClient {
                     throw ApiError.download("Error descargando audio: \(lastErr?.localizedDescription ?? "red")")
                 }
 
-                captureRememberCookie(from: http)
+                captureCookies(from: http)
 
                 if http.statusCode == 200 {
                     let expectedLen = http.expectedContentLength > 0
