@@ -4,9 +4,11 @@ mod api;
 mod app;
 mod audio;
 mod cache;
+mod icons;
 mod models;
 mod theme;
 mod track_order;
+mod widgets;
 
 use eframe::egui;
 
