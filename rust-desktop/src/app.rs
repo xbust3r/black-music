@@ -2349,8 +2349,9 @@ impl BlackMusicApp {
                                         let click = ui
                                             .interact(fr.rect, row_id.with("c"), Sense::click())
                                             .on_hover_cursor(CursorIcon::PointingHand);
+                                        let is_hovered = ui.rect_contains_pointer(fr.rect);
                                         ui.ctx().data_mut(|d| {
-                                            d.insert_temp(row_id, ui.rect_contains_pointer(fr.rect))
+                                            d.insert_temp(row_id, is_hovered);
                                         });
                                         if click.clicked() {
                                             self.play_queue_index(idx, false, ctx);
@@ -2526,8 +2527,9 @@ impl BlackMusicApp {
                 let click = cols[i]
                     .interact(fr.rect, cid.with("c"), Sense::click())
                     .on_hover_cursor(CursorIcon::PointingHand);
+                let is_hovered = cols[i].rect_contains_pointer(fr.rect);
                 cols[i].ctx().data_mut(|d| {
-                    d.insert_temp(cid, cols[i].rect_contains_pointer(fr.rect))
+                    d.insert_temp(cid, is_hovered);
                 });
                 if click.clicked() {
                     self.navigate(route);
@@ -3782,8 +3784,9 @@ impl BlackMusicApp {
                         })
                         .response;
 
+                    let is_hovered = ui.rect_contains_pointer(fr.rect);
                     ui.ctx().data_mut(|d| {
-                        d.insert_temp(row_id, ui.rect_contains_pointer(fr.rect))
+                        d.insert_temp(row_id, is_hovered);
                     });
 
                     if play_trigger {
